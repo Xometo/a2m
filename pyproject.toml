@@ -26,6 +26,9 @@ dev = [
 where = ["."]
 include = ["a2m*"]
 
+[tool.setuptools.package-data]
+"a2m.ui.theme" = ["*.qss", "fonts/*.ttf", "fonts/*.txt"]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 100
