@@ -28,6 +28,9 @@ class Config:
 
     # Affichage
     display_window_s: float = 5.0
+    theme: str = "system"  # "dark", "light" ou "system" (suit le système)
+    ui_refresh_ms: int = 33  # période de rafraîchissement des courbes (~30 fps)
+    acquisition_block_size: int = 50  # échantillons par bloc émis par le thread
 
     @property
     def window_samples(self) -> int:

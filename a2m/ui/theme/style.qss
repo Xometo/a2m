@@ -1,0 +1,264 @@
+/* Feuille de style A2M — modèle rempli par a2m.ui.theme.qss.render_qss().
+   Les jetons (préfixés par un dollar) sont remplacés par les couleurs de la palette active. */
+
+QWidget {
+    font-family: "Inter", "Segoe UI", "Ubuntu", "Helvetica Neue", sans-serif;
+    font-size: 10pt;
+    color: $text;
+}
+
+QMainWindow, QStackedWidget, QWidget#Page {
+    background: $bg;
+}
+
+QToolTip {
+    background: $surface;
+    color: $text;
+    border: 1px solid $border_strong;
+    padding: 4px 8px;
+}
+
+/* ---------- Barre latérale ---------- */
+
+QFrame#Sidebar {
+    background: $sidebar;
+    border: none;
+    border-right: 1px solid $border;
+}
+
+QLabel#BrandTitle {
+    font-size: 13pt;
+    font-weight: 700;
+}
+
+QLabel#BrandSubtitle, QLabel#Muted {
+    color: $text_faint;
+    font-size: 9pt;
+}
+
+QPushButton#NavButton {
+    text-align: left;
+    padding: 9px 12px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: $text_muted;
+}
+
+QPushButton#NavButton:hover {
+    background: $surface_alt;
+    color: $text;
+}
+
+QPushButton#NavButton:checked {
+    background: $surface_alt;
+    border: 1px solid $border_strong;
+    color: $text;
+    font-weight: 600;
+}
+
+QFrame#SourceBox {
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 10px;
+}
+
+/* ---------- Pages ---------- */
+
+QLabel#PageTitle {
+    font-size: 19pt;
+    font-weight: 600;
+}
+
+QLabel#PageSubtitle {
+    color: $text_faint;
+}
+
+QFrame#Card {
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 12px;
+}
+
+QFrame#PlotCard {
+    background: $plot_bg;
+    border: 1px solid $border;
+    border-radius: 12px;
+}
+
+QLabel#CardTitle {
+    font-size: 11pt;
+    font-weight: 600;
+}
+
+QLabel#StatLabel {
+    color: $text_faint;
+    font-size: 8pt;
+    font-weight: 600;
+}
+
+QLabel#StatValue {
+    font-family: "JetBrains Mono", "Consolas", "DejaVu Sans Mono", monospace;
+    font-size: 19pt;
+    font-weight: 600;
+}
+
+QLabel#StatValueSmall {
+    font-family: "JetBrains Mono", "Consolas", "DejaVu Sans Mono", monospace;
+    font-size: 14pt;
+    font-weight: 600;
+}
+
+QLabel#StatSub {
+    color: $text_muted;
+    font-size: 9pt;
+}
+
+QLabel#Mono {
+    font-family: "JetBrains Mono", "Consolas", "DejaVu Sans Mono", monospace;
+    color: $text_faint;
+    font-size: 9pt;
+}
+
+QLabel#Placeholder {
+    color: $text_faint;
+}
+
+/* ---------- Pastilles d'état ---------- */
+
+QLabel#StatusPill {
+    border-radius: 8px;
+    padding: 3px 10px;
+    font-size: 9pt;
+    color: $text_muted;
+    background: $surface_alt;
+}
+
+QLabel#StatusPill[kind="ok"] {
+    color: $success;
+    background: $success_soft;
+}
+
+QLabel#StatusPill[kind="warn"] {
+    color: $warning;
+    background: $warning_soft;
+}
+
+QLabel#StatusPill[kind="error"] {
+    color: $danger;
+    background: $danger_soft;
+}
+
+/* ---------- Boutons ---------- */
+
+QPushButton {
+    background: $surface;
+    border: 1px solid $border_strong;
+    border-radius: 8px;
+    padding: 7px 14px;
+    color: $text;
+}
+
+QPushButton:hover {
+    background: $surface_alt;
+}
+
+QPushButton:disabled {
+    color: $text_faint;
+    border-color: $border;
+}
+
+QPushButton#Primary {
+    background: $accent;
+    color: $accent_text;
+    border: 1px solid $accent;
+    font-weight: 600;
+}
+
+QPushButton#Primary:hover {
+    background: $accent_hover;
+    border-color: $accent_hover;
+}
+
+QPushButton#Primary:disabled {
+    background: $surface_alt;
+    border-color: $border;
+    color: $text_faint;
+}
+
+QPushButton#Danger {
+    background: transparent;
+    color: $danger;
+    border: 1px solid $danger;
+    font-weight: 600;
+}
+
+QPushButton#Danger:hover {
+    background: $danger_soft;
+}
+
+QPushButton#Danger:disabled {
+    color: $text_faint;
+    border-color: $border;
+}
+
+QPushButton#IconButton {
+    padding: 6px;
+    border-radius: 8px;
+}
+
+/* Contrôle segmenté (Brut / Filtré) */
+
+QFrame#Segmented {
+    background: $surface;
+    border: 1px solid $border_strong;
+    border-radius: 9px;
+}
+
+QPushButton#Segment {
+    border: none;
+    border-radius: 6px;
+    padding: 5px 14px;
+    background: transparent;
+    color: $text_muted;
+}
+
+QPushButton#Segment:checked {
+    background: $surface_alt;
+    color: $text;
+    font-weight: 600;
+}
+
+/* ---------- Champs ---------- */
+
+QComboBox {
+    background: $surface;
+    border: 1px solid $border_strong;
+    border-radius: 8px;
+    padding: 6px 10px;
+    min-width: 120px;
+}
+
+QComboBox:disabled {
+    color: $text_faint;
+    border-color: $border;
+}
+
+QComboBox QAbstractItemView {
+    background: $surface;
+    color: $text;
+    border: 1px solid $border_strong;
+    selection-background-color: $surface_alt;
+    selection-color: $text;
+}
+
+QCheckBox::indicator:checked {
+    background: $accent;
+    border: 1px solid $accent;
+    border-radius: 3px;
+}
+
+QScrollArea, QScrollArea > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}

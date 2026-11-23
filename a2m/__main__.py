@@ -1,20 +1,32 @@
 """Point d'entrée de l'application A2M."""
 
+import os
 import sys
 
 import pyqtgraph as pg
 from PyQt6.QtWidgets import QApplication
 
+from a2m.core.config import Config
 from a2m.ui.main_window import MainWindow
+from a2m.ui.qt_platform import default_qpa_platform, read_proc_version
+from a2m.ui.theme.manager import ThemeManager, load_fonts
 
 
 def main() -> None:
     """Lance l'application A2M."""
+    platform = default_qpa_platform(os.environ, read_proc_version())
+    if platform is not None:
+        os.environ["QT_QPA_PLATFORM"] = platform
     pg.setConfigOptions(antialias=False, useOpenGL=False)
     app = QApplication(sys.argv)
-    win = MainWindow()
+    app.setStyle("Fusion")  # rendu identique sous Windows, Linux et macOS
+    load_fonts()
+    config = Config()
+    theme = ThemeManager(app, config.theme)
+    win = MainWindow(config, theme)
     win.show()
     sys.exit(app.exec())
 
 
-main()
+if __name__ == "__main__":
+    main()
