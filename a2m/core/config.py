@@ -26,6 +26,9 @@ class Config:
     window_ms: float = 200.0
     step_ms: float = 50.0
 
+    # Affichage
+    display_window_s: float = 5.0
+
     @property
     def window_samples(self) -> int:
         """Taille de la fenêtre en échantillons."""
