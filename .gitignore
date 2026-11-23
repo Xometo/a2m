@@ -8,8 +8,9 @@ __pycache__/
 build/
 dist/
 
-# Données EMG et modèles
-data/
+# Données EMG et modèles (ne jamais commiter de données brutes)
+data/sessions/*.csv
+data/sessions/*.json
 models/*.joblib
 models/*.pkl
 
