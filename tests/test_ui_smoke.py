@@ -98,3 +98,34 @@ def test_live_acquisition_simulated(window: MainWindow) -> None:
     assert stopped == [True]
     assert not window.controller.is_running
     assert window.controller.source_info is None
+
+
+def test_live_display_modes_and_spectrum(window: MainWindow) -> None:
+    """Les trois modes d'affichage et le spectre fonctionnent pendant l'acquisition."""
+    window.show_page("live")
+    live = window.pages["live"]
+    assert isinstance(live, LivePage)
+    live.set_spectrum_visible(True)
+    live.start_acquisition()
+    _pump(1.6)  # > spectrum_n_fft échantillons à 1 kHz
+
+    live.set_display_mode("both")
+    assert live._raw_curves[0].isVisible() and live._filt_curves[0].isVisible()
+    live.set_display_mode("raw")
+    assert live._raw_curves[0].isVisible() and not live._filt_curves[0].isVisible()
+    live.set_display_mode("filtered")
+    assert not live._raw_curves[0].isVisible() and live._filt_curves[0].isVisible()
+
+    live._refresh_spectrum()
+    freqs, db_raw = live._spectrum_raw.getData()
+    _, db_filt = live._spectrum_filt.getData()
+    window.controller.stop()
+    _pump(0.1)
+    live.set_spectrum_visible(False)
+
+    # Atténuation du notch vérifiée de façon déterministe dans test_dsp.py ;
+    # ici, la source simulée est aléatoire : on vérifie seulement le calcul.
+    assert freqs is not None and db_raw is not None and db_filt is not None
+    assert len(freqs) == Config().spectrum_n_fft // 2 + 1
+    assert freqs[-1] == 500.0
+    assert db_filt.shape == db_raw.shape

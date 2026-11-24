@@ -19,6 +19,7 @@ class Config:
     # Filtre DSP
     bandpass_low: float = 20.0
     bandpass_high: float = 450.0
+    bandpass_order: int = 4  # ordre Butterworth (la cascade SOS a `ordre` sections)
     notch_freq: float = 50.0
     notch_q: float = 30.0
 
@@ -31,6 +32,9 @@ class Config:
     theme: str = "system"  # "dark", "light" ou "system" (suit le système)
     ui_refresh_ms: int = 33  # période de rafraîchissement des courbes (~30 fps)
     acquisition_block_size: int = 50  # échantillons par bloc émis par le thread
+    spectrum_n_fft: int = 1024  # échantillons analysés par le spectre (~1 s à 1 kHz)
+    spectrum_refresh_ms: int = 250  # période de rafraîchissement du spectre
+    spectrum_smoothing: float = 0.2  # poids de la nouvelle FFT dans la moyenne (1 = aucune)
 
     @property
     def window_samples(self) -> int:
