@@ -22,3 +22,6 @@ Thumbs.db
 
 # Claude Code (réglages locaux)
 .claude/settings.local.json
+
+# Binaires PLUX (plux.pyd + DLL FT4222), propriétaires
+vendor/plux/
