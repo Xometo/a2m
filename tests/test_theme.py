@@ -5,7 +5,14 @@ from dataclasses import fields
 
 import pytest
 
-from a2m.ui.theme.palette import DARK, LIGHT, THEME_NAMES, Palette, get_palette
+from a2m.ui.theme.palette import (
+    DARK,
+    LIGHT,
+    NON_QSS_FIELDS,
+    THEME_NAMES,
+    Palette,
+    get_palette,
+)
 from a2m.ui.theme.qss import load_template, render_qss
 
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -30,6 +37,7 @@ def test_colors_are_valid_css(palette: Palette) -> None:
         assert _HEX.match(value) or _RGBA.match(value), f"{key} = {value!r}"
     for value in palette.channels:
         assert _HEX.match(value)
+    assert _HEX.match(palette.hand)
 
 
 @pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
@@ -65,7 +73,7 @@ def test_render_qss_replaces_every_token(palette: Palette) -> None:
 def test_template_uses_only_known_tokens() -> None:
     """Chaque jeton du modèle correspond à un champ de Palette, et inversement."""
     used = set(re.findall(r"\$([a-z_]+)", load_template()))
-    known = {f.name for f in fields(Palette)} - {"name", "channels"}
+    known = {f.name for f in fields(Palette)} - set(NON_QSS_FIELDS)
     assert used == known
 
 

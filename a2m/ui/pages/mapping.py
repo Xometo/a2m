@@ -1,0 +1,365 @@
+"""Page « Mapping doigts » : édition de la position des cinq doigts pour chaque geste."""
+
+from PyQt6.QtCore import QModelIndex, Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QDoubleSpinBox,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from a2m.core.config import Config
+from a2m.core.mapping import FINGERS, GestureMapping, HandPose, load_mapping, save_mapping
+from a2m.ui.formatting import fmt_float
+from a2m.ui.gestures import gesture_name
+from a2m.ui.pages.base import Page
+from a2m.ui.theme.palette import Palette
+from a2m.ui.widgets.card import Card
+from a2m.ui.widgets.hand_view import HandView
+from a2m.ui.widgets.status_pill import StatusPill
+
+FINGER_NAMES: dict[str, str] = {
+    "pouce": "Pouce",
+    "index": "Index",
+    "majeur": "Majeur",
+    "annulaire": "Annulaire",
+    "auriculaire": "Auriculaire",
+}
+SLIDER_STEPS = 100  # résolution des curseurs (flexion 0..1 par pas de 0,01)
+
+
+class _FlexionDelegate(QStyledItemDelegate):
+    """Édition d'une cellule par un champ numérique borné à [0, 1]."""
+
+    def createEditor(  # noqa: N802
+        self, parent: QWidget, option: QStyleOptionViewItem, index: QModelIndex
+    ) -> QWidget:
+        spin = QDoubleSpinBox(parent)
+        spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        spin.setRange(0.0, 1.0)
+        spin.setSingleStep(0.05)
+        spin.setDecimals(2)
+        return spin
+
+    def displayText(self, value: object, locale: object) -> str:  # noqa: N802
+        try:
+            return fmt_float(float(value), 2)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return str(value)
+
+
+class MappingPage(Page):
+    """Tableau gestes × doigts, curseurs du geste choisi et aperçu 3D.
+
+    Le mapping édité reste en mémoire tant qu'il n'est pas enregistré ;
+    `mapping_saved` est émis après chaque enregistrement réussi.
+    """
+
+    mapping_saved = pyqtSignal(object)  # GestureMapping
+
+    def __init__(self, config: Config, palette: Palette, parent: QWidget | None = None) -> None:
+        super().__init__("Mapping doigts", "Position des cinq doigts pour chaque geste", parent)
+        self._cfg = config
+        self._labels = list(dict.fromkeys([config.rest_label, *config.gestures]))
+        self._mapping = GestureMapping().ensure(self._labels)
+        self._saved = self._mapping.copy()
+        self._current = self._labels[0]
+        self._updating = False  # évite les boucles curseur ↔ tableau
+
+        self._build_actions()
+        self._build_body(palette)
+        self.reload()
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    def _build_actions(self) -> None:
+        self._status = StatusPill()
+        self.actions.addWidget(self._status)
+        self._defaults_btn = QPushButton("Tout rétablir")
+        self._defaults_btn.setToolTip("Valeurs par défaut pour tous les gestes")
+        self._defaults_btn.clicked.connect(self.reset_all)
+        self.actions.addWidget(self._defaults_btn)
+        self._reload_btn = QPushButton("Recharger")
+        self._reload_btn.clicked.connect(self.reload)
+        self.actions.addWidget(self._reload_btn)
+        self._save_btn = QPushButton("Enregistrer")
+        self._save_btn.setObjectName("Primary")
+        self._save_btn.clicked.connect(self.save)
+        self.actions.addWidget(self._save_btn)
+
+    def _build_body(self, palette: Palette) -> None:
+        row = QHBoxLayout()
+        row.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(16)
+        left.addWidget(self._build_table_card())
+        left.addWidget(self._build_sliders_card())
+        left.addStretch()
+        left_widget = QWidget()
+        left_widget.setLayout(left)
+        left.setContentsMargins(0, 0, 0, 0)
+        left_widget.setFixedWidth(560)
+        row.addWidget(left_widget)
+
+        hand_card = Card("Aperçu", object_name="PlotCard")
+        self._hand = HandView(palette)
+        hand_card.body.addWidget(self._hand, stretch=1)
+        view_btn = QPushButton("Recentrer")
+        view_btn.clicked.connect(self._hand.reset_camera)
+        hand_card.header.addWidget(view_btn)
+        hint = QLabel("Glisser pour tourner, molette pour zoomer.")
+        hint.setObjectName("Muted")
+        hand_card.body.addWidget(hint)
+        row.addWidget(hand_card, stretch=1)
+
+        self.content.addLayout(row, stretch=1)
+
+    def _build_table_card(self) -> Card:
+        card = Card("Gestes")
+        table = QTableWidget(len(self._labels), len(FINGERS))
+        table.setHorizontalHeaderLabels([FINGER_NAMES[f] for f in FINGERS])
+        table.setVerticalHeaderLabels([gesture_name(label) for label in self._labels])
+        table.setItemDelegate(_FlexionDelegate(table))
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+            | QAbstractItemView.EditTrigger.AnyKeyPressed
+        )
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        table.verticalHeader().setDefaultSectionSize(34)
+        table.setShowGrid(False)
+        table.verticalHeader().setHighlightSections(False)
+        table.horizontalHeader().setHighlightSections(False)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        header_h = table.horizontalHeader().sizeHint().height()
+        table.setFixedHeight(header_h + 34 * len(self._labels) + 2 * table.frameWidth())
+        for r in range(len(self._labels)):
+            for c in range(len(FINGERS)):
+                item = QTableWidgetItem()
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                table.setItem(r, c, item)
+        table.itemChanged.connect(self._on_item_changed)
+        table.currentCellChanged.connect(self._on_current_cell_changed)
+        self._table = table
+        card.body.addWidget(table)
+        hint = QLabel("0 = doigt tendu, 1 = doigt fléchi. Double-clic pour saisir une valeur.")
+        hint.setObjectName("Muted")
+        card.body.addWidget(hint)
+        return card
+
+    def _build_sliders_card(self) -> Card:
+        card = Card("Doigts")
+        assert card.title_label is not None
+        self._sliders_title = card.title_label
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+        self._sliders: dict[str, QSlider] = {}
+        self._slider_values: dict[str, QLabel] = {}
+        for r, finger in enumerate(FINGERS):
+            grid.addWidget(QLabel(FINGER_NAMES[finger]), r, 0)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(0, SLIDER_STEPS)
+            slider.setCursor(Qt.CursorShape.PointingHandCursor)
+            slider.valueChanged.connect(lambda v, f=finger: self._on_slider(f, v))
+            grid.addWidget(slider, r, 1)
+            value = QLabel()
+            value.setObjectName("Mono")
+            value.setFixedWidth(40)
+            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(value, r, 2)
+            self._sliders[finger] = slider
+            self._slider_values[finger] = value
+        grid.setColumnStretch(1, 1)
+        card.body.addLayout(grid)
+
+        buttons = QHBoxLayout()
+        for text, handler in (
+            ("Tout tendre", lambda: self.set_current_pose(HandPose.uniform(0.0))),
+            ("Tout fléchir", lambda: self.set_current_pose(HandPose.uniform(1.0))),
+            ("Valeurs par défaut", self.reset_current),
+        ):
+            btn = QPushButton(text)
+            btn.clicked.connect(handler)
+            buttons.addWidget(btn)
+        buttons.addStretch()
+        card.body.addLayout(buttons)
+        return card
+
+    # ------------------------------------------------------------------
+    # API
+    # ------------------------------------------------------------------
+
+    @property
+    def mapping(self) -> GestureMapping:
+        """Copie du mapping en cours d'édition."""
+        return self._mapping.copy()
+
+    @property
+    def is_dirty(self) -> bool:
+        """Vrai si des modifications ne sont pas enregistrées."""
+        return self._mapping != self._saved
+
+    @property
+    def current_gesture(self) -> str:
+        """Geste sélectionné."""
+        return self._current
+
+    @property
+    def hand_view(self) -> HandView:
+        """Vue 3D de la main."""
+        return self._hand
+
+    def select_gesture(self, label: str) -> None:
+        """Sélectionne un geste (tableau, curseurs et aperçu suivent)."""
+        self._table.selectRow(self._labels.index(label))
+        self._show_gesture(label)
+
+    def set_current_pose(self, pose: HandPose) -> None:
+        """Remplace la pose du geste sélectionné."""
+        self._mapping.set_pose(self._current, pose)
+        self._refresh_all()
+
+    def reset_current(self) -> None:
+        """Valeurs par défaut pour le geste sélectionné."""
+        self._mapping.reset(self._current)
+        self._refresh_all()
+
+    def reset_all(self) -> None:
+        """Valeurs par défaut pour tous les gestes (non enregistré)."""
+        self._mapping = GestureMapping().ensure(self._labels)
+        self._refresh_all()
+
+    def reload(self) -> None:
+        """Relit le fichier (abandonne les modifications non enregistrées)."""
+        path = self._cfg.mapping_path
+        error = None
+        try:
+            mapping = load_mapping(path, self._labels)
+        except (OSError, ValueError) as exc:
+            mapping = GestureMapping().ensure(self._labels)
+            error = f"{path.name} invalide : {exc}"
+        self._mapping = mapping
+        self._saved = mapping.copy() if error is None else GestureMapping({})
+        self._refresh_all()
+        if error is not None:
+            self._status.set_state("Fichier invalide", "error")
+            self._status.setToolTip(f"{error}\nValeurs par défaut affichées.")
+        elif not path.exists():
+            self._status.setToolTip(f"{path} n'existe pas encore : valeurs par défaut.")
+        self.select_gesture(self._current)
+
+    def save(self) -> bool:
+        """Enregistre le mapping ; renvoie False en cas d'erreur d'écriture."""
+        try:
+            save_mapping(self._mapping, self._cfg.mapping_path)
+        except OSError as exc:
+            self._status.set_state("Erreur d'écriture", "error")
+            self._status.setToolTip(str(exc))
+            return False
+        self._saved = self._mapping.copy()
+        self._update_status()
+        self.mapping_saved.emit(self._mapping.copy())
+        return True
+
+    def apply_palette(self, palette: Palette) -> None:
+        """Recolore la main 3D."""
+        self._hand.apply_palette(palette)
+
+    # ------------------------------------------------------------------
+    # Synchronisation tableau / curseurs / aperçu
+    # ------------------------------------------------------------------
+
+    def _show_gesture(self, label: str) -> None:
+        self._current = label
+        self._sliders_title.setText(f"Doigts · {gesture_name(label)}")
+        self._refresh_sliders()
+        self._hand.set_pose(self._mapping.pose_for(label))
+
+    def _refresh_all(self) -> None:
+        self._updating = True
+        try:
+            for r, label in enumerate(self._labels):
+                pose = self._mapping.pose_for(label)
+                for c, value in enumerate(pose.flexion):
+                    self._table.item(r, c).setData(Qt.ItemDataRole.EditRole, value)
+        finally:
+            self._updating = False
+        self._show_gesture(self._current)
+        self._update_status()
+
+    def _refresh_sliders(self) -> None:
+        self._updating = True
+        try:
+            pose = self._mapping.pose_for(self._current)
+            for finger, value in zip(FINGERS, pose.flexion):
+                self._sliders[finger].setValue(round(value * SLIDER_STEPS))
+                self._slider_values[finger].setText(fmt_float(value, 2))
+        finally:
+            self._updating = False
+
+    def _update_status(self) -> None:
+        dirty = self.is_dirty
+        self._save_btn.setEnabled(dirty)
+        if dirty:
+            self._status.set_state("Modifications non enregistrées", "warn")
+        else:
+            self._status.set_state("Enregistré", "ok")
+        self._status.setToolTip(str(self._cfg.mapping_path))
+
+    def _on_slider(self, finger: str, value: int) -> None:
+        if self._updating:
+            return
+        flexion = value / SLIDER_STEPS
+        pose = self._mapping.pose_for(self._current).with_finger(finger, flexion)
+        self._mapping.set_pose(self._current, pose)
+        self._slider_values[finger].setText(fmt_float(flexion, 2))
+        self._updating = True
+        try:
+            r, c = self._labels.index(self._current), FINGERS.index(finger)
+            self._table.item(r, c).setData(Qt.ItemDataRole.EditRole, flexion)
+        finally:
+            self._updating = False
+        self._hand.set_pose(pose)
+        self._update_status()
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._updating:
+            return
+        label = self._labels[item.row()]
+        finger = FINGERS[item.column()]
+        try:
+            value = float(item.data(Qt.ItemDataRole.EditRole))
+            pose = self._mapping.pose_for(label).with_finger(finger, value)
+        except (TypeError, ValueError):
+            self._refresh_all()  # valeur refusée : on réaffiche l'existant
+            return
+        self._mapping.set_pose(label, pose)
+        if label != self._current:
+            self.select_gesture(label)
+        else:
+            self._refresh_sliders()
+            self._hand.set_pose(pose)
+        self._update_status()
+
+    def _on_current_cell_changed(self, row: int, *_: int) -> None:
+        if 0 <= row < len(self._labels) and self._labels[row] != self._current:
+            self._show_gesture(self._labels[row])

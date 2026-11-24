@@ -8,6 +8,7 @@ from a2m.ui.formatting import fmt_float, fmt_hz
 from a2m.ui.pages.base import Page
 from a2m.ui.pages.dashboard import DashboardPage
 from a2m.ui.pages.live import LivePage
+from a2m.ui.pages.mapping import MappingPage
 from a2m.ui.pages.placeholder import PlaceholderPage
 from a2m.ui.pages.record import RecordPage
 from a2m.ui.theme.manager import ThemeManager
@@ -42,7 +43,6 @@ _PLACEHOLDERS: dict[str, tuple[str, str]] = {
         "Prédiction en direct avec lissage par vote majoritaire et main virtuelle 3D.",
         "7",
     ),
-    "mapping": ("Éditeur geste → mouvement des cinq doigts, enregistré en JSON.", "8"),
     "export": ("Génération du fichier .h du modèle et test de parité Python / C.", "9"),
     "settings": (
         "Édition de la configuration : fréquence, fenêtrage, bandes de filtre, canaux, thème.",
@@ -85,6 +85,7 @@ class MainWindow(QMainWindow):
         self._add_page("dashboard", dashboard)
         self._add_page("live", LivePage(config, self.controller, theme.palette))
         self._add_page("record", RecordPage(config, self.controller, theme.palette))
+        self._add_page("mapping", MappingPage(config, theme.palette))
         for item in NAV_ITEMS:
             if item.key in _PLACEHOLDERS:
                 description, step = _PLACEHOLDERS[item.key]

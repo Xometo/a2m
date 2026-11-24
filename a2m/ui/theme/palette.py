@@ -9,6 +9,9 @@ from dataclasses import asdict, dataclass
 
 THEME_NAMES: tuple[str, ...] = ("dark", "light")
 
+# Champs dessinés hors QSS (pyqtgraph, OpenGL) : pas de jeton $nom correspondant.
+NON_QSS_FIELDS: tuple[str, ...] = ("name", "hand", "channels")
+
 
 @dataclass(frozen=True)
 class Palette:
@@ -34,13 +37,14 @@ class Palette:
     warning_soft: str
     danger: str
     danger_soft: str
+    hand: str  # main virtuelle 3D (couleur de base, ombrée par l'éclairage)
     channels: tuple[str, ...]  # une couleur par voie EMG
 
     def qss_tokens(self) -> dict[str, str]:
-        """Renvoie les couleurs à substituer dans le modèle QSS (hors `channels`)."""
+        """Renvoie les couleurs à substituer dans le modèle QSS (hors `NON_QSS_FIELDS`)."""
         tokens = asdict(self)
-        tokens.pop("channels")
-        tokens.pop("name")
+        for name in NON_QSS_FIELDS:
+            tokens.pop(name)
         return tokens
 
     def channel_color(self, index: int) -> str:
@@ -69,6 +73,7 @@ DARK = Palette(
     warning_soft="rgba(255, 180, 84, 36)",
     danger="#FF6B8A",
     danger_soft="rgba(255, 107, 138, 36)",
+    hand="#C9D1DC",
     channels=("#5AB8FF", "#5BE49B", "#FFB454", "#FF6B8A"),
 )
 
@@ -93,6 +98,7 @@ LIGHT = Palette(
     warning_soft="rgba(154, 91, 0, 26)",
     danger="#C4314B",
     danger_soft="rgba(196, 49, 75, 26)",
+    hand="#8D99AC",
     channels=("#0F6CBD", "#107C41", "#B35C00", "#C4314B"),
 )
 
