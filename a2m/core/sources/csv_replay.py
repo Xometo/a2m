@@ -140,7 +140,7 @@ class CsvReplaySource(DataSource):
 
         json_path = path.with_suffix(".json")
         if json_path.exists():
-            with json_path.open() as f:
+            with json_path.open(encoding="utf-8") as f:
                 meta = json.load(f)
             fs = float(meta["fs"])
         elif "timestamp_s" in df.columns and len(df) > 1:

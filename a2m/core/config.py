@@ -1,6 +1,7 @@
 """Configuration unique de l'application A2M."""
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass
@@ -22,6 +23,23 @@ class Config:
     bandpass_order: int = 4  # ordre Butterworth (la cascade SOS a `ordre` sections)
     notch_freq: float = 50.0
     notch_q: float = 30.0
+
+    # Protocole d'enregistrement guidé
+    # Gestes demandés. La classe « repos » vient des phases de repos entre les
+    # gestes (3 s par essai) : inutile de la demander aussi comme geste.
+    gestures: list[str] = field(
+        default_factory=lambda: ["main_ouverte", "main_fermee", "pince", "pointer"]
+    )
+    rest_label: str = "repos"  # étiquette des phases de repos entre les gestes
+    protocol_gesture_s: float = 4.0  # durée de maintien d'un geste
+    protocol_rest_s: float = 3.0  # repos entre deux gestes
+    protocol_lead_in_s: float = 3.0  # repos initial avant le premier geste
+    protocol_countdown_s: float = 3.0  # compte à rebours affiché à la fin du repos
+    protocol_reps: int = 5  # répétitions de chaque geste
+    protocol_shuffle: bool = False  # ordre aléatoire à chaque tour
+    transition_pre_s: float = 0.25  # marge invalide avant un changement de consigne
+    transition_post_s: float = 0.5  # marge invalide après (temps de réaction)
+    sessions_dir: Path = Path("data/sessions")  # relatif au dossier courant
 
     # Fenêtrage glissant
     window_ms: float = 200.0

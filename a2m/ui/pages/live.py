@@ -3,7 +3,6 @@
 import time
 from collections import deque
 from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
@@ -11,11 +10,9 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -24,18 +21,13 @@ from PyQt6.QtWidgets import (
 from a2m.core.config import Config
 from a2m.core.dsp import StreamingFilter, magnitude_spectrum, smooth_spectrum_db
 from a2m.core.ring_buffer import RingBuffer
-from a2m.core.sources.base import DataSource
-from a2m.core.sources.csv_replay import CsvReplaySource
-from a2m.core.sources.simulated import SimulatedSource
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
 from a2m.ui.formatting import fmt_duration, fmt_float, fmt_hz, fmt_int
 from a2m.ui.pages.base import Page
 from a2m.ui.theme.palette import Palette
 from a2m.ui.widgets.card import Card
 from a2m.ui.widgets.segmented import Segmented
-
-SOURCE_SIMULATED = "Simulée"
-SOURCE_CSV = "Rejeu CSV"
+from a2m.ui.widgets.source_picker import SourcePicker
 
 MODE_RAW = "raw"
 MODE_FILTERED = "filtered"
@@ -73,7 +65,6 @@ class LivePage(Page):
         self._cfg = config
         self._ctrl = controller
         self._palette = palette
-        self._csv_path: Path | None = None
         self._mode = MODE_FILTERED
         self._fs = config.fs
         self._filter: StreamingFilter | None = None
@@ -106,19 +97,8 @@ class LivePage(Page):
     # ------------------------------------------------------------------
 
     def _build_actions(self) -> None:
-        source_label = QLabel("Source")
-        source_label.setObjectName("Muted")
-        self.actions.addWidget(source_label)
-
-        self._source_combo = QComboBox()
-        self._source_combo.addItems([SOURCE_SIMULATED, SOURCE_CSV])
-        self._source_combo.currentTextChanged.connect(self._on_source_changed)
-        self.actions.addWidget(self._source_combo)
-
-        self._csv_btn = QPushButton("Choisir un CSV…")
-        self._csv_btn.setVisible(False)
-        self._csv_btn.clicked.connect(self._pick_csv)
-        self.actions.addWidget(self._csv_btn)
+        self._picker = SourcePicker(self._cfg)
+        self.actions.addWidget(self._picker)
 
         self._mode_ctrl = Segmented(DISPLAY_MODES, current=self._mode)
         self._mode_ctrl.changed.connect(self.set_display_mode)
@@ -358,31 +338,9 @@ class LivePage(Page):
 
     def start_acquisition(self) -> None:
         """Crée la source choisie et démarre l'acquisition via le contrôleur."""
-        source = self._create_source()
+        source = self._picker.create_source()
         if source is not None:
-            self._ctrl.start(source, self._source_combo.currentText())
-
-    def _create_source(self) -> DataSource | None:
-        if self._source_combo.currentText() == SOURCE_SIMULATED:
-            return SimulatedSource(fs=self._cfg.fs, n_channels=self._cfg.n_channels, seed=None)
-        if self._csv_path is None:
-            self._pick_csv()
-        if self._csv_path is None:
-            return None
-        try:
-            return CsvReplaySource(self._csv_path, replay_speed=1.0, loop=True)
-        except Exception as exc:
-            QMessageBox.critical(self, "Erreur", f"Impossible d'ouvrir le CSV :\n{exc}")
-            return None
-
-    def _on_source_changed(self, text: str) -> None:
-        self._csv_btn.setVisible(text == SOURCE_CSV)
-
-    def _pick_csv(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Ouvrir une session EMG", "", "CSV (*.csv)")
-        if path:
-            self._csv_path = Path(path)
-            self._csv_btn.setText(self._csv_path.name)
+            self._ctrl.start(source, self._picker.label())
 
     def _build_filter(self, fs: float, n_channels: int) -> None:
         """(Re)construit le filtre pour la fréquence et le nombre de voies de la source.
@@ -434,8 +392,7 @@ class LivePage(Page):
     def _set_running(self, running: bool) -> None:
         self._start_btn.setEnabled(not running)
         self._stop_btn.setEnabled(running)
-        self._source_combo.setEnabled(not running)
-        self._csv_btn.setEnabled(not running)
+        self._picker.setEnabled(not running)
 
     def _on_block(self, block: object) -> None:
         """Reçoit un bloc brut (thread principal), le filtre et l'ajoute aux tampons."""

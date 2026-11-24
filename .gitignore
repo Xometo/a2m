@@ -11,6 +11,7 @@ dist/
 # Données EMG et modèles (ne jamais commiter de données brutes)
 data/sessions/*.csv
 data/sessions/*.json
+data/sessions/*.partial
 models/*.joblib
 models/*.pkl
 

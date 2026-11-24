@@ -9,6 +9,7 @@ from a2m.ui.pages.base import Page
 from a2m.ui.pages.dashboard import DashboardPage
 from a2m.ui.pages.live import LivePage
 from a2m.ui.pages.placeholder import PlaceholderPage
+from a2m.ui.pages.record import RecordPage
 from a2m.ui.theme.manager import ThemeManager
 from a2m.ui.theme.palette import Palette
 from a2m.ui.widgets.sidebar import NavItem, Sidebar
@@ -27,11 +28,6 @@ NAV_ITEMS: list[NavItem] = [
 
 # Pages pas encore implémentées : (description, étape de la feuille de route)
 _PLACEHOLDERS: dict[str, tuple[str, str]] = {
-    "record": (
-        "Protocole d'enregistrement guidé : geste demandé en grand, compte à rebours, "
-        "progression des répétitions, écriture du CSV et de ses métadonnées.",
-        "5",
-    ),
     "sessions": (
         "Bibliothèque des sessions enregistrées : filtres par date et par geste, notes de "
         "placement des électrodes, rejeu et qualité d'acquisition.",
@@ -88,6 +84,7 @@ class MainWindow(QMainWindow):
         dashboard.navigate_requested.connect(self.show_page)
         self._add_page("dashboard", dashboard)
         self._add_page("live", LivePage(config, self.controller, theme.palette))
+        self._add_page("record", RecordPage(config, self.controller, theme.palette))
         for item in NAV_ITEMS:
             if item.key in _PLACEHOLDERS:
                 description, step = _PLACEHOLDERS[item.key]
