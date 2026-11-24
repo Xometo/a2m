@@ -115,12 +115,15 @@ class MappingPage(Page):
         row.addWidget(left_widget)
 
         hand_card = Card("Aperçu", object_name="PlotCard")
-        self._hand = HandView(palette)
+        self._hand = HandView(palette, model_path=self._cfg.hand_model_path)
         hand_card.body.addWidget(self._hand, stretch=1)
         view_btn = QPushButton("Recentrer")
         view_btn.clicked.connect(self._hand.reset_camera)
         hand_card.header.addWidget(view_btn)
         hint = QLabel("Glisser pour tourner, molette pour zoomer.")
+        if not self._hand.uses_mesh_model:
+            hint.setText(f"Main simplifiée : {self._hand.fallback_reason}.")
+            hint.setWordWrap(True)
         hint.setObjectName("Muted")
         hand_card.body.addWidget(hint)
         row.addWidget(hand_card, stretch=1)

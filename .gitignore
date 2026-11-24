@@ -23,3 +23,6 @@ Thumbs.db
 
 # Claude Code (réglages locaux)
 .claude/settings.local.json
+
+# Modèle 3D de la main (téléchargé par scripts/fetch_hand_model.py, non redistribué)
+assets/hand/
