@@ -38,7 +38,7 @@ class StatCard(Card):
 
     def __init__(self, label: str, value: str = "—", sub: str = "", parent: QWidget | None = None):
         super().__init__(parent=parent)
-        self._label = QLabel(label.upper())
+        self._label = QLabel(label)
         self._label.setObjectName("StatLabel")
         self._value = QLabel(value)
         self._value.setObjectName("StatValue")

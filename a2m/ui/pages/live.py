@@ -213,7 +213,7 @@ class LivePage(Page):
         ):
             cell = QVBoxLayout()
             cell.setSpacing(2)
-            name = QLabel(label.upper())
+            name = QLabel(label)
             name.setObjectName("StatLabel")
             value = QLabel("—")
             value.setObjectName("StatValueSmall")

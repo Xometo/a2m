@@ -1,1 +1,1 @@
-"""Thèmes clair et sombre de l'interface (palettes, feuille QSS, polices)."""
+"""Thème de l'interface : palette claire unique et feuille QSS."""
