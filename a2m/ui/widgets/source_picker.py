@@ -68,6 +68,12 @@ class SourcePicker(QWidget):
             QMessageBox.critical(self, "Erreur", f"Impossible d'ouvrir le CSV :\n{exc}")
             return None
 
+    def set_csv(self, path: Path) -> None:
+        """Choisit la source « Rejeu CSV » avec le fichier `path`."""
+        self._csv_path = Path(path)
+        self.csv_button.setText(self._csv_path.name)
+        self.combo.setCurrentText(SOURCE_CSV)
+
     def pick_csv(self) -> None:
         """Ouvre le sélecteur de fichier CSV."""
         path, _ = QFileDialog.getOpenFileName(

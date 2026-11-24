@@ -3,6 +3,7 @@
 import time
 from collections import deque
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
@@ -335,6 +336,11 @@ class LivePage(Page):
             self._refresh_spectrum()
         else:
             self._spectrum_timer.stop()
+
+    def start_replay(self, path: Path) -> None:
+        """Rejoue une session enregistrée (la source CSV est sélectionnée dans la page)."""
+        self._picker.set_csv(path)
+        self.start_acquisition()
 
     def start_acquisition(self) -> None:
         """Crée la source choisie et démarre l'acquisition via le contrôleur."""
