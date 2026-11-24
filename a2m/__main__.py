@@ -7,7 +7,7 @@ import pyqtgraph as pg
 from PyQt6.QtCore import QCoreApplication, Qt
 from PyQt6.QtWidgets import QApplication
 
-from a2m.core.config import Config
+from a2m.core.settings_store import SETTINGS_PATH, load_config
 from a2m.ui.branding import APP_NAME, app_icon, register_windows_app_id
 from a2m.ui.main_window import MainWindow
 from a2m.ui.qt_platform import default_qpa_platform, read_proc_version
@@ -31,9 +31,11 @@ def main() -> None:
     # Thème clair unique : on ignore le mode sombre du système (barre de titre,
     # boîtes de dialogue).
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
-    config = Config()
+    config, warnings = load_config(SETTINGS_PATH)
+    for warning in warnings:
+        print(f"Réglages : {warning}", file=sys.stderr)
     palette = apply_theme(app)
-    win = MainWindow(config, palette)
+    win = MainWindow(config, palette, SETTINGS_PATH, warnings)
     win.showMaximized()  # occupe tout l'écran (barre de titre et barre des tâches visibles)
     sys.exit(app.exec())
 

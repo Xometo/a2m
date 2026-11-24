@@ -26,3 +26,6 @@ Thumbs.db
 
 # Modèle 3D de la main (téléchargé par scripts/fetch_hand_model.py, non redistribué)
 assets/hand/
+
+# Réglages personnels (page Paramètres)
+settings.json

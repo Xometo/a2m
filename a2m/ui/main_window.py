@@ -3,10 +3,11 @@
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
+from PyQt6.QtCore import QProcess, QTimer
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 
 from a2m.core.config import Config
+from a2m.core.settings_store import SETTINGS_PATH
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
 from a2m.ui.branding import APP_DISPLAY_NAME, APP_USER_MODEL_ID, app_icon, ico_path
 from a2m.ui.formatting import fmt_float, fmt_hz
@@ -17,6 +18,7 @@ from a2m.ui.pages.mapping import MappingPage
 from a2m.ui.pages.placeholder import PlaceholderPage
 from a2m.ui.pages.record import RecordPage
 from a2m.ui.pages.sessions import SessionsPage
+from a2m.ui.pages.settings import SettingsPage
 from a2m.ui.theme.palette import PALETTE, Palette
 from a2m.ui.widgets.sidebar import NavItem, Sidebar
 from a2m.ui.window_chrome import apply_title_bar_colors, set_taskbar_identity
@@ -45,10 +47,6 @@ _PLACEHOLDERS: dict[str, tuple[str, str]] = {
         "7",
     ),
     "export": ("Génération du fichier .h du modèle et test de parité Python / C.", "9"),
-    "settings": (
-        "Édition de la configuration : fréquence, fenêtrage, bandes de filtre, canaux, thème.",
-        "à définir",
-    ),
 }
 
 
@@ -59,7 +57,13 @@ class MainWindow(QMainWindow):
     pages) et relaie les changements de thème à chaque page.
     """
 
-    def __init__(self, config: Config, palette: Palette = PALETTE) -> None:
+    def __init__(
+        self,
+        config: Config,
+        palette: Palette = PALETTE,
+        settings_path: Path = SETTINGS_PATH,
+        settings_warnings: list[str] | None = None,
+    ) -> None:
         super().__init__()
         self._cfg = config
         self._palette = palette
@@ -94,6 +98,9 @@ class MainWindow(QMainWindow):
         sessions.new_session_requested.connect(lambda: self.show_page("record"))
         self._add_page("sessions", sessions)
         self._add_page("mapping", MappingPage(config, palette))
+        settings = SettingsPage(config, palette, settings_path, settings_warnings)
+        settings.restart_requested.connect(self.restart_application)
+        self._add_page("settings", settings)
         for item in NAV_ITEMS:
             if item.key in _PLACEHOLDERS:
                 description, step = _PLACEHOLDERS[item.key]
@@ -124,6 +131,12 @@ class MainWindow(QMainWindow):
         assert isinstance(live, LivePage)
         self.show_page("live")
         live.start_replay(csv_path)
+
+    def restart_application(self) -> None:
+        """Relance l'application (nouveaux réglages) : nouveau processus, puis fermeture."""
+        self.close()
+        QProcess.startDetached(sys.executable, ["-m", "a2m"], str(Path.cwd()))
+        QApplication.quit()
 
     def current_page_key(self) -> str:
         """Clé de la page affichée."""
