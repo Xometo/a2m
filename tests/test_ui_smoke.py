@@ -21,6 +21,7 @@ from a2m.ui.pages.live import LivePage  # noqa: E402
 from a2m.ui.pages.mapping import MappingPage  # noqa: E402
 from a2m.ui.pages.record import RecordPage  # noqa: E402
 from a2m.ui.pages.sessions import SessionsPage  # noqa: E402
+from a2m.ui.pages.settings import SettingsPage  # noqa: E402
 from a2m.ui.theme.manager import apply_theme  # noqa: E402
 from a2m.ui.theme.palette import PALETTE  # noqa: E402
 from a2m.ui.widgets.hand_view import HandView  # noqa: E402
@@ -447,3 +448,63 @@ def test_dashboard_coverage(sessions_window: MainWindow, tmp_path: Path) -> None
     assert table.item(absent, 0).text() == "—"
     page._coverage_btn.click()
     assert sessions_window.current_page_key() == "sessions"
+
+
+# ----------------------------------------------------------------------
+# Page Paramètres
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def settings_page(app: QApplication, tmp_path: Path) -> Iterator[SettingsPage]:
+    page = SettingsPage(Config(), PALETTE, settings_path=tmp_path / "settings.json")
+    page.show()
+    yield page
+    page.close()
+    page.deleteLater()
+
+
+def test_settings_edit_save_restart(settings_page: SettingsPage, tmp_path: Path) -> None:
+    import json
+
+    page = settings_page
+    assert not page.is_dirty and not page._save_btn.isEnabled()
+    assert not page._banner.isVisible()
+
+    page.set_value("protocol_reps", 3)
+    page.set_value("protocol_shuffle", True)
+    assert page.is_dirty and page._save_btn.isEnabled()
+    assert page._status.text() == "Modifications non enregistrées"
+
+    restarts: list[bool] = []
+    page.restart_requested.connect(lambda: restarts.append(True))
+    assert page.save()
+    data = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert data["settings"] == {"protocol_reps": 3, "protocol_shuffle": True}
+    assert page.needs_restart and page._restart_btn.isVisible()
+    page._restart_btn.click()
+    assert restarts == [True]
+
+
+def test_settings_validation_revert_defaults(settings_page: SettingsPage) -> None:
+    page = settings_page
+    page.set_value("window_ms", 150)
+    page.set_value("step_ms", 200)  # pas > fenêtre : incohérent
+    assert page._status.text() == "À corriger"
+    assert not page._save_btn.isEnabled() and page._banner.isVisible()
+    assert not page.save()
+
+    page.revert()
+    assert not page.is_dirty and page.edited == Config()
+    page.set_value("notch_freq", 60)
+    page.reset_defaults()
+    assert page.edited.notch_freq == Config().notch_freq
+
+
+def test_settings_page_shows_load_warnings(app: QApplication, tmp_path: Path) -> None:
+    page = SettingsPage(
+        Config(), PALETTE, tmp_path / "s.json", load_warnings=["Réglage inconnu ignoré : x."]
+    )
+    page.show()
+    assert page._banner.isVisible() and "inconnu" in page._banner_text.text()
+    page.close()
