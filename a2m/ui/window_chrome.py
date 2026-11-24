@@ -65,13 +65,29 @@ def apply_title_bar_colors(window: QWidget, palette: Palette) -> bool:
 # processus (SetCurrentProcessExplicitAppUserModelID). Poser l'identité sur la
 # fenêtre elle-même (propriété System.AppUserModel.ID) fait afficher son icône.
 
-_PKEY_APPUSERMODEL_ID = ("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3", 5)
+_PKEY_FMTID = "9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"  # propriétés System.AppUserModel.*
+_PID_RELAUNCH_COMMAND = 2
+_PID_RELAUNCH_ICON = 3
+_PID_RELAUNCH_NAME = 4
+_PID_ID = 5
 _IID_IPROPERTYSTORE = "886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"
 _VT_LPWSTR = 31
 
 
-def set_taskbar_identity(window: QWidget, app_id: str) -> bool:
-    """Donne à la fenêtre son identité d'application Windows ; renvoie True si appliqué."""
+def set_taskbar_identity(
+    window: QWidget,
+    app_id: str,
+    icon_path: str | None = None,
+    display_name: str | None = None,
+    relaunch_command: str | None = None,
+) -> bool:
+    """Donne à la fenêtre son identité d'application Windows ; renvoie True si appliqué.
+
+    Avec `icon_path` (fichier .ico), Windows lit l'icône du bouton de la barre des
+    tâches dans ce fichier : sans elle, il la redemande à la fenêtre et ne l'obtient
+    pas toujours (bouton vide ou miniature générique). Windows exige alors aussi
+    le nom et la commande de relance.
+    """
     if sys.platform != "win32":
         return False
     import ctypes
@@ -120,14 +136,24 @@ def set_taskbar_identity(window: QWidget, app_id: str) -> bool:
             HRESULT, c_void_p, POINTER(PROPERTYKEY), POINTER(PROPVARIANT)
         )(vtable[6])
         commit = ctypes.WINFUNCTYPE(HRESULT, c_void_p)(vtable[7])
+        properties = [(_PID_ID, app_id)]
+        if icon_path and display_name and relaunch_command:
+            properties = [
+                (_PID_RELAUNCH_COMMAND, relaunch_command),
+                (_PID_RELAUNCH_NAME, display_name),
+                (_PID_RELAUNCH_ICON, icon_path),
+                *properties,
+            ]
         try:
-            fmtid, pid = _PKEY_APPUSERMODEL_ID
-            key = PROPERTYKEY(GUID.parse(fmtid), pid)
-            value = PROPVARIANT()
-            value.vt = _VT_LPWSTR
-            value.value = app_id
-            set_value(store, byref(key), byref(value))
-            commit(store)
+            for pid, text in properties:
+                key = PROPERTYKEY(GUID.parse(_PKEY_FMTID), pid)
+                value = PROPVARIANT()
+                value.vt = _VT_LPWSTR
+                value.value = text
+                if set_value(store, byref(key), byref(value)) != 0:
+                    return False
+            if commit(store) != 0:
+                return False
         finally:
             release(store)
     except (AttributeError, OSError):

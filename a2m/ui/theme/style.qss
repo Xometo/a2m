@@ -19,6 +19,11 @@ QMainWindow, QStackedWidget, QWidget#Page {
     background: $bg;
 }
 
+/* Pile de vues posée dans une carte : prend le fond de la carte. */
+QStackedWidget#InCard {
+    background: transparent;
+}
+
 QToolTip {
     background: $surface;
     color: $text;

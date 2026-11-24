@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QPushButton,
     QSlider,
+    QStackedWidget,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableWidget,
@@ -22,11 +23,13 @@ from a2m.core.config import Config
 from a2m.core.mapping import FINGERS, GestureMapping, HandPose, load_mapping, save_mapping
 from a2m.ui.formatting import fmt_float
 from a2m.ui.gestures import gesture_name
+from a2m.ui.hand_asset import LoadedHand, load_hand_model
 from a2m.ui.pages.base import Page
 from a2m.ui.theme.palette import Palette
 from a2m.ui.widgets.card import Card
 from a2m.ui.widgets.fields import setup_spin_box
-from a2m.ui.widgets.hand_view import HandView
+from a2m.ui.widgets.hand_view import HandLoader, HandView
+from a2m.ui.widgets.spinner import LoadingState
 from a2m.ui.widgets.status_pill import StatusPill
 
 FINGER_NAMES: dict[str, str] = {
@@ -76,6 +79,11 @@ class MappingPage(Page):
         self._saved = self._mapping.copy()
         self._current = self._labels[0]
         self._updating = False  # évite les boucles curseur ↔ tableau
+        self._palette = palette
+        # Vue 3D créée vide ici, avant l'affichage de la fenêtre (voir HandView) ;
+        # le modèle est chargé en arrière-plan à la première ouverture de la page.
+        self._hand = HandView(palette, deferred=True)
+        self._loader: HandLoader | None = None
 
         self._build_actions()
         self._build_body(palette)
@@ -115,18 +123,25 @@ class MappingPage(Page):
         left_widget.setFixedWidth(560)
         row.addWidget(left_widget)
 
+        # La main 3D est créée à la première ouverture de la page (voir showEvent) :
+        # en attendant, un indicateur montre que l'aperçu se charge.
         hand_card = Card("Aperçu", object_name="PlotCard")
-        self._hand = HandView(palette, model_path=self._cfg.hand_model_path)
-        hand_card.body.addWidget(self._hand, stretch=1)
-        view_btn = QPushButton("Recentrer")
-        view_btn.clicked.connect(self._hand.reset_camera)
-        hand_card.header.addWidget(view_btn)
-        hint = QLabel("Glisser pour tourner, molette pour zoomer.")
-        if not self._hand.uses_mesh_model:
-            hint.setText(f"Main simplifiée : {self._hand.fallback_reason}.")
-            hint.setWordWrap(True)
-        hint.setObjectName("Muted")
-        hand_card.body.addWidget(hint)
+        self._hand_stack = QStackedWidget()
+        self._hand_stack.setObjectName("InCard")  # fond de la carte, pas de la fenêtre
+        self._loading = LoadingState(
+            palette, "Chargement de la main 3D…", "Préparation du modèle, quelques secondes au plus"
+        )
+        self._hand_stack.addWidget(self._loading)
+        self._hand_stack.addWidget(self._hand)
+        hand_card.body.addWidget(self._hand_stack, stretch=1)
+        self._recenter_btn = QPushButton("Recentrer")
+        self._recenter_btn.setEnabled(False)
+        hand_card.header.addWidget(self._recenter_btn)
+        self._hand_hint = QLabel("Glisser pour tourner, molette pour zoomer.")
+        self._hand_hint.setObjectName("Muted")
+        self._hand_hint.setWordWrap(True)
+        self._hand_hint.setVisible(False)
+        hand_card.body.addWidget(self._hand_hint)
         row.addWidget(hand_card, stretch=1)
 
         self.content.addLayout(row, stretch=1)
@@ -228,9 +243,41 @@ class MappingPage(Page):
         return self._current
 
     @property
-    def hand_view(self) -> HandView:
-        """Vue 3D de la main."""
+    def hand_view(self) -> HandView | None:
+        """Vue 3D de la main (None tant que le modèle se charge)."""
+        return self._hand if self._hand.is_loaded else None
+
+    def ensure_hand_loaded(self) -> HandView:
+        """Charge la main 3D tout de suite si ce n'est pas déjà fait (chargement synchrone)."""
+        if not self._hand.is_loaded:
+            self._on_hand_loaded(load_hand_model(self._cfg.hand_model_path))
         return self._hand
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        """À la première ouverture, charge la main 3D en arrière-plan."""
+        super().showEvent(event)
+        if not self._hand.is_loaded and self._loader is None:
+            self._loader = HandLoader(self._cfg.hand_model_path, self)
+            self._loader.loaded.connect(self._on_hand_loaded)
+            self._loader.start()
+
+    def shutdown(self) -> None:
+        """Attend la fin d'un chargement en cours (à appeler avant de fermer la fenêtre)."""
+        if self._loader is not None and self._loader.isRunning():
+            self._loader.wait()
+
+    def _on_hand_loaded(self, model: LoadedHand) -> None:
+        """Construit la main (fil principal) et remplace l'indicateur de chargement."""
+        if self._hand.is_loaded:
+            return  # déjà chargée (chargement synchrone pendant que le fil tournait)
+        self._hand.set_model(model)
+        self._hand_stack.setCurrentWidget(self._hand)
+        self._recenter_btn.clicked.connect(self._hand.reset_camera)
+        self._recenter_btn.setEnabled(self._hand.is_3d_available)
+        if not self._hand.uses_mesh_model:
+            self._hand_hint.setText(f"Main simplifiée : {self._hand.fallback_reason}.")
+        self._hand_hint.setVisible(True)
+        self._hand.set_pose(self._mapping.pose_for(self._current))
 
     def select_gesture(self, label: str) -> None:
         """Sélectionne un geste (tableau, curseurs et aperçu suivent)."""
@@ -286,6 +333,8 @@ class MappingPage(Page):
 
     def apply_palette(self, palette: Palette) -> None:
         """Recolore la main 3D."""
+        self._palette = palette
+        self._loading.apply_palette(palette)
         self._hand.apply_palette(palette)
 
     # ------------------------------------------------------------------
@@ -296,7 +345,10 @@ class MappingPage(Page):
         self._current = label
         self._sliders_title.setText(f"Doigts · {gesture_name(label)}")
         self._refresh_sliders()
-        self._hand.set_pose(self._mapping.pose_for(label))
+        self._show_pose(self._mapping.pose_for(label))
+
+    def _show_pose(self, pose: HandPose) -> None:
+        self._hand.set_pose(pose)  # retenue, puis appliquée dès que le modèle est chargé
 
     def _refresh_all(self) -> None:
         self._updating = True
@@ -342,7 +394,7 @@ class MappingPage(Page):
             self._table.item(r, c).setData(Qt.ItemDataRole.EditRole, flexion)
         finally:
             self._updating = False
-        self._hand.set_pose(pose)
+        self._show_pose(pose)
         self._update_status()
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
@@ -361,7 +413,7 @@ class MappingPage(Page):
             self.select_gesture(label)
         else:
             self._refresh_sliders()
-            self._hand.set_pose(pose)
+            self._show_pose(pose)
         self._update_status()
 
     def _on_current_cell_changed(self, row: int, *_: int) -> None:

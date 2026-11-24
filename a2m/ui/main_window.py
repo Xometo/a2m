@@ -1,5 +1,6 @@
 """Fenêtre principale : barre latérale de navigation et pile de pages."""
 
+import sys
 from pathlib import Path
 
 from PyQt6.QtCore import QTimer
@@ -7,7 +8,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 
 from a2m.core.config import Config
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
-from a2m.ui.branding import APP_USER_MODEL_ID, app_icon
+from a2m.ui.branding import APP_DISPLAY_NAME, APP_USER_MODEL_ID, app_icon, ico_path
 from a2m.ui.formatting import fmt_float, fmt_hz
 from a2m.ui.pages.base import Page
 from a2m.ui.pages.dashboard import DashboardPage
@@ -163,9 +164,23 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if not self._taskbar_identity_set:
             self._taskbar_identity_set = True
-            QTimer.singleShot(0, lambda: set_taskbar_identity(self, APP_USER_MODEL_ID))
+            QTimer.singleShot(0, self._apply_taskbar_identity)
+
+    def _apply_taskbar_identity(self) -> None:
+        """Identité Windows de la fenêtre, avec l'icône .ico de la barre des tâches."""
+        ico = ico_path()
+        set_taskbar_identity(
+            self,
+            APP_USER_MODEL_ID,
+            icon_path=str(ico) if ico else None,
+            display_name=APP_DISPLAY_NAME,
+            relaunch_command=f'"{sys.executable}" -m a2m',
+        )
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
-        """Arrête l'acquisition avant de fermer la fenêtre."""
+        """Arrête l'acquisition et les chargements en cours avant de fermer la fenêtre."""
         self.controller.stop()
+        mapping = self.pages.get("mapping")
+        if isinstance(mapping, MappingPage):
+            mapping.shutdown()
         super().closeEvent(event)
