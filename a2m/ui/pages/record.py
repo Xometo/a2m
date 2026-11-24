@@ -10,7 +10,7 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
-    QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -39,6 +39,7 @@ from a2m.ui.gestures import gesture_hint, gesture_name
 from a2m.ui.pages.base import Page
 from a2m.ui.theme.palette import Palette
 from a2m.ui.widgets.card import Card
+from a2m.ui.widgets.fields import setup_spin_box
 from a2m.ui.widgets.segmented import Segmented
 from a2m.ui.widgets.source_picker import SourcePicker
 from a2m.ui.widgets.status_pill import StatusPill
@@ -149,19 +150,26 @@ class RecordPage(Page):
             card.body.addWidget(check)
             self._gesture_checks[label] = check
 
-        form = QFormLayout()
+        form = QGridLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
         self._gesture_spin = self._seconds_spin(self._cfg.protocol_gesture_s)
         self._rest_spin = self._seconds_spin(self._cfg.protocol_rest_s)
         self._reps_spin = QSpinBox()
-        self._reps_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        setup_spin_box(self._reps_spin)
         self._reps_spin.setRange(1, 50)
         self._reps_spin.setValue(self._cfg.protocol_reps)
         self._reps_spin.valueChanged.connect(self._update_form_summary)
-        form.addRow("Geste", self._gesture_spin)
-        form.addRow("Repos", self._rest_spin)
-        form.addRow("Répétitions", self._reps_spin)
+        for row, (label, field) in enumerate(
+            (
+                ("Geste", self._gesture_spin),
+                ("Repos", self._rest_spin),
+                ("Répétitions", self._reps_spin),
+            )
+        ):
+            form.addWidget(QLabel(label), row, 0, Qt.AlignmentFlag.AlignVCenter)
+            form.addWidget(field, row, 1)
+        form.setColumnStretch(1, 1)
         card.body.addLayout(form)
 
         order_row = QHBoxLayout()
@@ -182,7 +190,7 @@ class RecordPage(Page):
 
     def _seconds_spin(self, value: float) -> QDoubleSpinBox:
         spin = QDoubleSpinBox()
-        spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)  # clavier, molette
+        setup_spin_box(spin)
         spin.setRange(1.0, 30.0)
         spin.setSingleStep(0.5)
         spin.setDecimals(1)
@@ -242,7 +250,7 @@ class RecordPage(Page):
         body.addStretch()
 
         bottom = QHBoxLayout()
-        overall = QLabel("SÉANCE")
+        overall = QLabel("Séance")
         overall.setObjectName("StatLabel")
         bottom.addWidget(overall)
         self._overall_bar = self._progress_bar()

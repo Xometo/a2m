@@ -52,7 +52,6 @@ class Config:
 
     # Affichage
     display_window_s: float = 5.0
-    theme: str = "system"  # "dark", "light" ou "system" (suit le système)
     ui_refresh_ms: int = 33  # période de rafraîchissement des courbes (~30 fps)
     acquisition_block_size: int = 50  # échantillons par bloc émis par le thread
     spectrum_n_fft: int = 1024  # échantillons analysés par le spectre (~1 s à 1 kHz)

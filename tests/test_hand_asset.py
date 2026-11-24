@@ -230,19 +230,19 @@ def qapp():
 
 
 def test_hand_view_mesh_and_fallback(qapp, rig: HandRig, tmp_path: Path) -> None:
-    from a2m.ui.theme.palette import DARK, LIGHT
+    from a2m.ui.theme.palette import PALETTE
     from a2m.ui.widgets.hand_view import HandView
 
-    fallback = HandView(DARK, model_path=tmp_path / "absent.npz")
+    fallback = HandView(PALETTE, model_path=tmp_path / "absent.npz")
     assert not fallback.uses_mesh_model and "absent" in fallback.fallback_reason
     fallback.set_pose(HandPose.uniform(1.0))
 
     path = tmp_path / "hand.npz"
     rig.save(path)
-    view = HandView(LIGHT, model_path=path)
+    view = HandView(PALETTE, model_path=path)
     assert view.uses_mesh_model and view.fallback_reason == ""
     pose = HandPose((1.0, 1.0, 0.0, 0.0, 0.0))
     view.set_pose(pose)
     assert view.pose == pose
-    view.apply_palette(DARK)
+    view.apply_palette(PALETTE)
     view.reset_camera()

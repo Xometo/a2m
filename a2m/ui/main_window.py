@@ -4,6 +4,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 
 from a2m.core.config import Config
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
+from a2m.ui.branding import app_icon
 from a2m.ui.formatting import fmt_float, fmt_hz
 from a2m.ui.pages.base import Page
 from a2m.ui.pages.dashboard import DashboardPage
@@ -11,9 +12,9 @@ from a2m.ui.pages.live import LivePage
 from a2m.ui.pages.mapping import MappingPage
 from a2m.ui.pages.placeholder import PlaceholderPage
 from a2m.ui.pages.record import RecordPage
-from a2m.ui.theme.manager import ThemeManager
-from a2m.ui.theme.palette import Palette
+from a2m.ui.theme.palette import PALETTE, Palette
 from a2m.ui.widgets.sidebar import NavItem, Sidebar
+from a2m.ui.window_chrome import apply_title_bar_colors
 
 NAV_ITEMS: list[NavItem] = [
     NavItem("dashboard", "Tableau de bord", "dashboard"),
@@ -58,13 +59,15 @@ class MainWindow(QMainWindow):
     pages) et relaie les changements de thème à chaque page.
     """
 
-    def __init__(self, config: Config, theme: ThemeManager) -> None:
+    def __init__(self, config: Config, palette: Palette = PALETTE) -> None:
         super().__init__()
         self._cfg = config
-        self._theme = theme
+        self._palette = palette
         self.controller = AcquisitionController(config, self)
 
         self.setWindowTitle("A2M — Banc d'essai EMG")
+        self.setWindowIcon(app_icon())
+        apply_title_bar_colors(self, palette)
         self.resize(1280, 820)
         self.setMinimumSize(1000, 640)
 
@@ -83,22 +86,20 @@ class MainWindow(QMainWindow):
         dashboard = DashboardPage(config, self.controller)
         dashboard.navigate_requested.connect(self.show_page)
         self._add_page("dashboard", dashboard)
-        self._add_page("live", LivePage(config, self.controller, theme.palette))
-        self._add_page("record", RecordPage(config, self.controller, theme.palette))
-        self._add_page("mapping", MappingPage(config, theme.palette))
+        self._add_page("live", LivePage(config, self.controller, palette))
+        self._add_page("record", RecordPage(config, self.controller, palette))
+        self._add_page("mapping", MappingPage(config, palette))
         for item in NAV_ITEMS:
             if item.key in _PLACEHOLDERS:
                 description, step = _PLACEHOLDERS[item.key]
                 self._add_page(item.key, PlaceholderPage(item.label, description, step))
 
         self.sidebar.page_selected.connect(self.show_page)
-        self.sidebar.theme_toggle_requested.connect(theme.toggle)
-        theme.palette_changed.connect(self._on_palette_changed)
         self.controller.started.connect(self._on_started)
         self.controller.stopped.connect(self._on_stopped)
         self.controller.stats_updated.connect(self._on_stats)
 
-        self._on_palette_changed(theme.palette)
+        self._apply_palette(palette)
         self.show_page("dashboard")
 
     def _add_page(self, key: str, page: Page) -> None:
@@ -117,7 +118,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------
 
-    def _on_palette_changed(self, palette: Palette) -> None:
+    def _apply_palette(self, palette: Palette) -> None:
         self.sidebar.apply_palette(palette)
         for page in self.pages.values():
             page.apply_palette(palette)

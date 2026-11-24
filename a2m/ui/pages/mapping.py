@@ -25,6 +25,7 @@ from a2m.ui.gestures import gesture_name
 from a2m.ui.pages.base import Page
 from a2m.ui.theme.palette import Palette
 from a2m.ui.widgets.card import Card
+from a2m.ui.widgets.fields import setup_spin_box
 from a2m.ui.widgets.hand_view import HandView
 from a2m.ui.widgets.status_pill import StatusPill
 
@@ -45,7 +46,7 @@ class _FlexionDelegate(QStyledItemDelegate):
         self, parent: QWidget, option: QStyleOptionViewItem, index: QModelIndex
     ) -> QWidget:
         spin = QDoubleSpinBox(parent)
-        spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        setup_spin_box(spin)
         spin.setRange(0.0, 1.0)
         spin.setSingleStep(0.05)
         spin.setDecimals(2)

@@ -20,8 +20,8 @@ from a2m.ui.main_window import NAV_ITEMS, MainWindow  # noqa: E402
 from a2m.ui.pages.live import LivePage  # noqa: E402
 from a2m.ui.pages.mapping import MappingPage  # noqa: E402
 from a2m.ui.pages.record import RecordPage  # noqa: E402
-from a2m.ui.theme.manager import ThemeManager, load_fonts  # noqa: E402
-from a2m.ui.theme.palette import DARK, LIGHT  # noqa: E402
+from a2m.ui.theme.manager import apply_theme  # noqa: E402
+from a2m.ui.theme.palette import PALETTE  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -33,12 +33,10 @@ def app() -> QApplication:
 
 @pytest.fixture
 def window(app: QApplication) -> Iterator[MainWindow]:
-    theme = ThemeManager(app, "dark")
-    win = MainWindow(Config(), theme)
+    win = MainWindow(Config(), apply_theme(app))
     win.show()
     yield win
     win.close()
-    theme.deleteLater()
 
 
 def _pump(seconds: float) -> None:
@@ -49,19 +47,26 @@ def _pump(seconds: float) -> None:
         time.sleep(0.005)
 
 
-def test_fonts_load(app: QApplication) -> None:
-    families = load_fonts()
-    assert "Inter" in families
-
-
-@pytest.mark.parametrize("preference", ["dark", "light", "system"])
-def test_window_builds_in_every_theme(app: QApplication, preference: str) -> None:
-    theme = ThemeManager(app, preference)
-    win = MainWindow(Config(), theme)
+def test_window_builds(app: QApplication) -> None:
+    palette = apply_theme(app)
+    assert palette is PALETTE
+    win = MainWindow(Config(), palette)
     assert set(win.pages) == {item.key for item in NAV_ITEMS}
     assert win.current_page_key() == "dashboard"
-    assert theme.palette.accent in app.styleSheet()
+    assert PALETTE.accent in app.styleSheet()
     win.close()
+
+
+def test_logo_and_window_icon(window: MainWindow) -> None:
+    """Le logo est livré avec le paquet et sert d'icône de fenêtre et de logo de la barre."""
+    from a2m.ui.branding import app_icon, logo_pixmap
+
+    pixmap = logo_pixmap(44, 2.0)
+    assert not pixmap.isNull() and pixmap.width() == 88
+    assert pixmap.toImage().hasAlphaChannel()  # coins transparents autour du badge
+    assert not app_icon().isNull()
+    assert not window.windowIcon().isNull()
+    assert window.sidebar._logo.pixmap() is not None
 
 
 def test_navigation(window: MainWindow) -> None:
@@ -69,16 +74,6 @@ def test_navigation(window: MainWindow) -> None:
         window.show_page(item.key)
         assert window.current_page_key() == item.key
         assert window.sidebar.current() == item.key
-
-
-def test_theme_toggle(app: QApplication, window: MainWindow) -> None:
-    theme = window._theme
-    assert theme.palette is DARK
-    theme.toggle()
-    assert theme.palette is LIGHT
-    assert LIGHT.surface in app.styleSheet()
-    theme.toggle()
-    assert theme.palette is DARK
 
 
 def test_live_acquisition_simulated(window: MainWindow) -> None:
@@ -152,14 +147,12 @@ def _short_settings(cfg: Config) -> ProtocolSettings:
 
 @pytest.fixture
 def record_window(app: QApplication, tmp_path: Path) -> Iterator[MainWindow]:
-    theme = ThemeManager(app, "light")
-    win = MainWindow(Config(sessions_dir=tmp_path), theme)
+    win = MainWindow(Config(sessions_dir=tmp_path), apply_theme(app))
     win.show()
     win.show_page("record")
     yield win
     win.controller.stop()
     win.close()
-    theme.deleteLater()
 
 
 def _pump_until(predicate: Callable[[], bool], timeout: float) -> None:
@@ -250,7 +243,7 @@ def test_record_form_validation(record_window: MainWindow) -> None:
 
 @pytest.fixture
 def mapping_page(app: QApplication, tmp_path: Path) -> Iterator[MappingPage]:
-    page = MappingPage(Config(mapping_path=tmp_path / "models" / "mapping.json"), DARK)
+    page = MappingPage(Config(mapping_path=tmp_path / "models" / "mapping.json"), PALETTE)
     page.show()
     yield page
     page.close()
@@ -306,7 +299,7 @@ def test_mapping_reset_and_reload(mapping_page: MappingPage) -> None:
 def test_mapping_invalid_file(app: QApplication, tmp_path: Path) -> None:
     path = tmp_path / "mapping.json"
     path.write_text('{"format_version": 1, "fingers": [], "gestures": {}}', encoding="utf-8")
-    page = MappingPage(Config(mapping_path=path), LIGHT)
+    page = MappingPage(Config(mapping_path=path), PALETTE)
     assert page._status.text() == "Fichier invalide"
     assert page.is_dirty  # enregistrer remplacera le fichier invalide
     assert page.save()

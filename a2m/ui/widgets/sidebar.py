@@ -1,9 +1,8 @@
-"""Barre latérale : marque, navigation, état de la source, bascule de thème."""
+"""Barre latérale : marque, navigation, état de la source."""
 
 from dataclasses import dataclass
 
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -14,9 +13,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from a2m.ui.icons import make_icon, render_pixmap
+from a2m.ui.branding import logo_pixmap
+from a2m.ui.icons import make_icon
 from a2m.ui.theme.palette import Palette
 from a2m.ui.widgets.status_pill import StatusPill
+
+LOGO_SIZE = 44  # côté du logo en pixels logiques
 
 
 @dataclass(frozen=True)
@@ -31,12 +33,10 @@ class NavItem:
 class Sidebar(QFrame):
     """Navigation principale de l'application.
 
-    Émet `page_selected(key)` quand l'utilisateur clique une entrée et
-    `theme_toggle_requested()` pour la bascule clair/sombre.
+    Émet `page_selected(key)` quand l'utilisateur clique une entrée.
     """
 
     page_selected = pyqtSignal(str)
-    theme_toggle_requested = pyqtSignal()
 
     def __init__(self, items: list[NavItem], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -45,8 +45,8 @@ class Sidebar(QFrame):
         self._items = items
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 20, 14, 16)
-        layout.setSpacing(4)
+        layout.setContentsMargins(12, 20, 12, 16)
+        layout.setSpacing(2)
 
         layout.addLayout(self._build_brand())
         layout.addSpacing(20)
@@ -67,14 +67,6 @@ class Sidebar(QFrame):
 
         layout.addStretch()
         layout.addWidget(self._build_source_box())
-        layout.addSpacing(8)
-
-        self._theme_btn = QPushButton()
-        self._theme_btn.setObjectName("NavButton")
-        self._theme_btn.setIconSize(QSize(18, 18))
-        self._theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._theme_btn.clicked.connect(self.theme_toggle_requested)
-        layout.addWidget(self._theme_btn)
 
     # ------------------------------------------------------------------
 
@@ -83,7 +75,8 @@ class Sidebar(QFrame):
         row.setContentsMargins(8, 0, 0, 0)
         row.setSpacing(10)
         self._logo = QLabel()
-        self._logo.setFixedSize(30, 30)
+        self._logo.setFixedSize(LOGO_SIZE, LOGO_SIZE)
+        self._logo.setToolTip("A2M — À deux mains")
         row.addWidget(self._logo)
         texts = QVBoxLayout()
         texts.setSpacing(0)
@@ -105,7 +98,7 @@ class Sidebar(QFrame):
         inner.setSpacing(6)
         self._source_pill = StatusPill("Arrêtée", "neutral")
         self._source_detail = QLabel("Aucune source active")
-        self._source_detail.setObjectName("Mono")
+        self._source_detail.setObjectName("StatSub")
         self._source_detail.setWordWrap(True)
         inner.addWidget(self._source_pill)
         inner.addWidget(self._source_detail)
@@ -130,29 +123,7 @@ class Sidebar(QFrame):
         self._source_detail.setText(detail)
 
     def apply_palette(self, palette: Palette) -> None:
-        """Recolore les icônes et le logo pour la palette donnée."""
+        """Colore les icônes en teinte d'accent (style Apple) et affiche le logo."""
         for item in self._items:
-            self._buttons[item.key].setIcon(
-                make_icon(item.icon, palette.text_muted, checked_color=palette.accent)
-            )
-        is_dark = palette.name == "dark"
-        self._theme_btn.setText("Thème clair" if is_dark else "Thème sombre")
-        self._theme_btn.setIcon(make_icon("sun" if is_dark else "moon", palette.text_muted))
-        self._theme_btn.setToolTip("Basculer entre thème clair et sombre")
-        self._logo.setPixmap(self._logo_pixmap(palette))
-
-    def _logo_pixmap(self, palette: Palette) -> QPixmap:
-        size = 30
-        ratio = self.devicePixelRatioF()
-        pixmap = QPixmap(int(size * ratio), int(size * ratio))
-        pixmap.setDevicePixelRatio(ratio)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(palette.accent))
-        painter.drawRoundedRect(0, 0, size, size, 8, 8)
-        glyph = render_pixmap("logo", palette.accent_text, size=22, stroke_width=2.2)
-        painter.drawPixmap(4, 4, glyph)
-        painter.end()
-        return pixmap
+            self._buttons[item.key].setIcon(make_icon(item.icon, palette.accent))
+        self._logo.setPixmap(logo_pixmap(LOGO_SIZE, self.devicePixelRatioF()))
