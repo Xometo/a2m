@@ -1,10 +1,13 @@
 """Fenêtre principale : barre latérale de navigation et pile de pages."""
 
+from pathlib import Path
+
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 
 from a2m.core.config import Config
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
-from a2m.ui.branding import app_icon
+from a2m.ui.branding import APP_USER_MODEL_ID, app_icon
 from a2m.ui.formatting import fmt_float, fmt_hz
 from a2m.ui.pages.base import Page
 from a2m.ui.pages.dashboard import DashboardPage
@@ -12,9 +15,10 @@ from a2m.ui.pages.live import LivePage
 from a2m.ui.pages.mapping import MappingPage
 from a2m.ui.pages.placeholder import PlaceholderPage
 from a2m.ui.pages.record import RecordPage
+from a2m.ui.pages.sessions import SessionsPage
 from a2m.ui.theme.palette import PALETTE, Palette
 from a2m.ui.widgets.sidebar import NavItem, Sidebar
-from a2m.ui.window_chrome import apply_title_bar_colors
+from a2m.ui.window_chrome import apply_title_bar_colors, set_taskbar_identity
 
 NAV_ITEMS: list[NavItem] = [
     NavItem("dashboard", "Tableau de bord", "dashboard"),
@@ -30,11 +34,6 @@ NAV_ITEMS: list[NavItem] = [
 
 # Pages pas encore implémentées : (description, étape de la feuille de route)
 _PLACEHOLDERS: dict[str, tuple[str, str]] = {
-    "sessions": (
-        "Bibliothèque des sessions enregistrées : filtres par date et par geste, notes de "
-        "placement des électrodes, rejeu et qualité d'acquisition.",
-        "5",
-    ),
     "training": (
         "Extraction des features (RMS, MAV, ZC, WL), entraînement LDA / SVM linéaire, "
         "validation leave-one-session-out, matrice de confusion et historique des modèles.",
@@ -68,6 +67,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("A2M — Banc d'essai EMG")
         self.setWindowIcon(app_icon())
         apply_title_bar_colors(self, palette)
+        self._taskbar_identity_set = False
         self.resize(1280, 820)
         self.setMinimumSize(1000, 640)
 
@@ -88,6 +88,10 @@ class MainWindow(QMainWindow):
         self._add_page("dashboard", dashboard)
         self._add_page("live", LivePage(config, self.controller, palette))
         self._add_page("record", RecordPage(config, self.controller, palette))
+        sessions = SessionsPage(config, palette)
+        sessions.replay_requested.connect(self.replay_session)
+        sessions.new_session_requested.connect(lambda: self.show_page("record"))
+        self._add_page("sessions", sessions)
         self._add_page("mapping", MappingPage(config, palette))
         for item in NAV_ITEMS:
             if item.key in _PLACEHOLDERS:
@@ -110,6 +114,15 @@ class MainWindow(QMainWindow):
         """Affiche la page `key` et synchronise la barre latérale."""
         self.stack.setCurrentWidget(self.pages[key])
         self.sidebar.set_current(key)
+
+    def replay_session(self, csv_path: Path) -> None:
+        """Rejoue une session dans la page Signal live (arrête l'acquisition en cours)."""
+        if self.controller.is_running:
+            self.controller.stop()
+        live = self.pages["live"]
+        assert isinstance(live, LivePage)
+        self.show_page("live")
+        live.start_replay(csv_path)
 
     def current_page_key(self) -> str:
         """Clé de la page affichée."""
@@ -141,6 +154,16 @@ class MainWindow(QMainWindow):
                 "ok",
                 f"{info.label} · {info.n_channels} voies · {fmt_hz(stats.measured_fs, 0)}",
             )
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        """Au premier affichage, identité Windows de la fenêtre (icône de la barre des tâches).
+
+        Posée avant l'affichage, elle est ignorée quand Python vient du Microsoft Store.
+        """
+        super().showEvent(event)
+        if not self._taskbar_identity_set:
+            self._taskbar_identity_set = True
+            QTimer.singleShot(0, lambda: set_taskbar_identity(self, APP_USER_MODEL_ID))
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         """Arrête l'acquisition avant de fermer la fenêtre."""

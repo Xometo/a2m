@@ -23,7 +23,7 @@ def main() -> None:
     # Contextes OpenGL partagés : sans cela, une 2e vue 3D (pyqtgraph.opengl)
     # réutilise des shaders compilés dans le contexte de la 1re et n'affiche rien.
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
-    register_windows_app_id()  # avant la 1re fenêtre : icône A2M dans la barre des tâches
+    register_windows_app_id()  # Python classique : icône A2M dans la barre des tâches
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(app_icon())
@@ -34,7 +34,7 @@ def main() -> None:
     config = Config()
     palette = apply_theme(app)
     win = MainWindow(config, palette)
-    win.show()
+    win.showMaximized()  # occupe tout l'écran (barre de titre et barre des tâches visibles)
     sys.exit(app.exec())
 
 

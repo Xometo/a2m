@@ -20,6 +20,7 @@ from a2m.ui.main_window import NAV_ITEMS, MainWindow  # noqa: E402
 from a2m.ui.pages.live import LivePage  # noqa: E402
 from a2m.ui.pages.mapping import MappingPage  # noqa: E402
 from a2m.ui.pages.record import RecordPage  # noqa: E402
+from a2m.ui.pages.sessions import SessionsPage  # noqa: E402
 from a2m.ui.theme.manager import apply_theme  # noqa: E402
 from a2m.ui.theme.palette import PALETTE  # noqa: E402
 
@@ -67,6 +68,12 @@ def test_logo_and_window_icon(window: MainWindow) -> None:
     assert not app_icon().isNull()
     assert not window.windowIcon().isNull()
     assert window.sidebar._logo.pixmap() is not None
+
+    from a2m.ui.branding import APP_USER_MODEL_ID
+    from a2m.ui.window_chrome import set_taskbar_identity
+
+    # Sans écran (offscreen), pas de vraie fenêtre Windows : l'appel échoue sans erreur.
+    assert set_taskbar_identity(window, APP_USER_MODEL_ID) in (True, False)
 
 
 def test_navigation(window: MainWindow) -> None:
@@ -305,3 +312,77 @@ def test_mapping_invalid_file(app: QApplication, tmp_path: Path) -> None:
     assert page.save()
     assert load_mapping(path) == page.mapping
     page.close()
+
+
+# ----------------------------------------------------------------------
+# Page Sessions
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def sessions_window(app: QApplication, tmp_path: Path) -> Iterator[MainWindow]:
+    win = MainWindow(Config(sessions_dir=tmp_path), apply_theme(app))
+    win.show()
+    yield win
+    win.controller.stop()
+    win.close()
+
+
+def test_sessions_empty_state(sessions_window: MainWindow) -> None:
+    page = sessions_window.pages["sessions"]
+    assert isinstance(page, SessionsPage)
+    sessions_window.show_page("sessions")
+    assert page.sessions == [] and page._stack.currentIndex() == 0
+    page.new_session_requested.emit()
+    assert sessions_window.current_page_key() == "record"
+
+
+def test_sessions_list_details_notes_delete(sessions_window: MainWindow, tmp_path: Path) -> None:
+    from tests.test_sessions import _record
+
+    _record(tmp_path, "s_old", "2026-11-20T10:00:00")
+    _record(tmp_path, "s_new", "2026-11-24T09:00:00")
+    page = sessions_window.pages["sessions"]
+    assert isinstance(page, SessionsPage)
+    sessions_window.show_page("sessions")  # relit le dossier
+
+    assert [s.session_id for s in page.sessions] == ["s_new", "s_old"]
+    assert page._list.item(0, 0).text() == "24 nov. 2026, 09:00"
+    assert page.details is not None and page.details.summary.session_id == "s_new"
+    assert page._stats["valid"].text().endswith("%")
+    assert page._gestures.rowCount() == 3  # main fermée, pince, repos
+    assert page._quality_rows[3][2].text() == "Faible"  # voie 4 atténuée
+    assert page._state_pill.text() == "À vérifier"
+
+    page.select_session("s_old")
+    assert page.details.summary.session_id == "s_old"
+
+    page._notes.setPlainText("ch2 repositionnée")
+    assert page._save_notes_btn.isEnabled()
+    assert page.save_notes()
+    assert not page._save_notes_btn.isEnabled()
+    assert read_session(tmp_path / "s_old.csv")[1]["notes"] == "ch2 repositionnée"
+
+    assert page.delete_selected()
+    assert not (tmp_path / "s_old.csv").exists() and not (tmp_path / "s_old.json").exists()
+    assert [s.session_id for s in page.sessions] == ["s_new"]
+    assert page.details.summary.session_id == "s_new"
+
+
+def test_sessions_replay_in_live(sessions_window: MainWindow, tmp_path: Path) -> None:
+    from tests.test_sessions import _record
+
+    path = _record(tmp_path, "s_replay", "2026-11-24T09:00:00")
+    sessions_window.show_page("sessions")
+    page = sessions_window.pages["sessions"]
+    assert isinstance(page, SessionsPage)
+    received: list[int] = []
+    sessions_window.controller.block_ready.connect(lambda b: received.append(len(b)))
+    page._replay_btn.click()
+    assert sessions_window.current_page_key() == "live"
+    assert sessions_window.controller.is_running
+    info = sessions_window.controller.source_info
+    assert info is not None and info.label == "Rejeu CSV"
+    _pump(0.4)
+    assert sum(received) > 0
+    assert path.exists()  # le rejeu ne modifie pas la session

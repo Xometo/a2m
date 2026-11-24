@@ -22,3 +22,17 @@ def test_fmt_duration() -> None:
     assert fmt_duration(197.9) == "00:03:17"
     assert fmt_duration(3600 + 61) == "01:01:01"
     assert fmt_duration(-3) == "00:00:00"
+
+
+def test_fmt_date_and_seconds() -> None:
+    from datetime import datetime
+
+    from a2m.ui.formatting import fmt_date, fmt_seconds
+
+    d = datetime(2026, 11, 24, 9, 5)
+    assert fmt_date(d) == "24 nov. 2026, 09:05"
+    assert fmt_date(d, with_time=False) == "24 nov. 2026"
+    assert fmt_date(None) == "—"
+    assert fmt_seconds(143.0) == "2 min 23 s"
+    assert fmt_seconds(45.4) == "45 s"
+    assert fmt_seconds(None) == "—"

@@ -1,4 +1,6 @@
-"""Mise en forme des nombres à la française pour l'affichage (sans Qt)."""
+"""Mise en forme des nombres et dates à la française pour l'affichage (sans Qt)."""
+
+from datetime import datetime
 
 _NBSP = " "  # espace fine insécable, séparateur de milliers
 
@@ -25,3 +27,24 @@ def fmt_duration(seconds: float) -> str:
     hours, rest = divmod(total, 3600)
     minutes, secs = divmod(rest, 60)
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+_MONTHS = ("janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.",
+           "nov.", "déc.")  # fmt: skip
+
+
+def fmt_date(value: datetime | None, with_time: bool = True) -> str:
+    """Date à la française : « 24 nov. 2026, 09:11 », ou « — » si inconnue."""
+    if value is None:
+        return "—"
+    text = f"{value.day} {_MONTHS[value.month - 1]} {value.year}"
+    return f"{text}, {value:%H:%M}" if with_time else text
+
+
+def fmt_seconds(seconds: float | None) -> str:
+    """Durée courte : « 2 min 23 s », « 45 s », ou « — » si inconnue."""
+    if seconds is None:
+        return "—"
+    total = max(0, round(seconds))
+    minutes, secs = divmod(total, 60)
+    return f"{minutes} min {secs:02d} s" if minutes else f"{secs} s"
