@@ -29,3 +29,6 @@ assets/hand/
 
 # Réglages personnels (page Paramètres)
 settings.json
+
+# Essais du script de test matériel (données EMG brutes, jamais commitées)
+data/tests_materiel/
