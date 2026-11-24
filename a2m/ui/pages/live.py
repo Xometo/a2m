@@ -1,13 +1,15 @@
-"""Page « Signal live » : 4 voies EMG en temps réel, brut ou filtré."""
+"""Page « Signal live » : 4 voies EMG en temps réel, brut, filtré ou les deux."""
 
 import time
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QGridLayout,
@@ -20,7 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from a2m.core.config import Config
-from a2m.core.dsp import StreamingFilter
+from a2m.core.dsp import StreamingFilter, magnitude_spectrum, smooth_spectrum_db
 from a2m.core.ring_buffer import RingBuffer
 from a2m.core.sources.base import DataSource
 from a2m.core.sources.csv_replay import CsvReplaySource
@@ -35,14 +37,29 @@ from a2m.ui.widgets.segmented import Segmented
 SOURCE_SIMULATED = "Simulée"
 SOURCE_CSV = "Rejeu CSV"
 
+MODE_RAW = "raw"
+MODE_FILTERED = "filtered"
+MODE_BOTH = "both"
+DISPLAY_MODES: list[tuple[str, str]] = [
+    (MODE_RAW, "Brut"),
+    (MODE_FILTERED, "Filtré"),
+    (MODE_BOTH, "Les deux"),
+]
+
+SPECTRUM_DB_RANGE: tuple[float, float] = (-100.0, 0.0)
+
 
 class LivePage(Page):
     """Affichage live des voies EMG.
 
-    Reçoit les blocs bruts du contrôleur d'acquisition, les filtre si
-    demandé (filtre causal à état) et les accumule dans un tampon circulaire
-    affiché à ~30 fps. Le rendu est suspendu quand la page n'est pas visible,
-    mais le filtrage continue pour garder un état cohérent.
+    Chaque bloc brut reçu du contrôleur est toujours filtré (filtre causal à
+    état), et les deux versions sont accumulées dans des tampons circulaires.
+    Le mode d'affichage choisit seulement ce qui est dessiné : changer de mode
+    ne touche jamais à l'état du filtre. Un spectre optionnel (FFT) compare
+    brut et filtré sur une voie pour vérifier le notch.
+
+    Le rendu est suspendu quand la page n'est pas visible, mais le filtrage
+    continue pour garder un état cohérent.
     """
 
     def __init__(
@@ -57,11 +74,15 @@ class LivePage(Page):
         self._ctrl = controller
         self._palette = palette
         self._csv_path: Path | None = None
-        self._filtered = True
-        self._filter = StreamingFilter(config)
+        self._mode = MODE_FILTERED
+        self._fs = config.fs
+        self._filter: StreamingFilter | None = None
+        self._filter_error: str | None = None
         self._fps_times: deque[float] = deque(maxlen=15)
-        self._n_channels = config.n_channels
-        self._reset_buffer(config.fs, config.n_channels)
+        # Spectres moyennés (dB) : brut, filtré ; None = moyenne à redémarrer.
+        self._spectrum_avg: list[np.ndarray | None] = [None, None]
+        self._build_filter(config.fs, config.n_channels)
+        self._reset_buffers(config.fs, config.n_channels)
 
         self._build_actions()
         self._build_body()
@@ -70,6 +91,10 @@ class LivePage(Page):
         self._timer = QTimer(self)
         self._timer.setInterval(config.ui_refresh_ms)
         self._timer.timeout.connect(self._refresh)
+
+        self._spectrum_timer = QTimer(self)
+        self._spectrum_timer.setInterval(config.spectrum_refresh_ms)
+        self._spectrum_timer.timeout.connect(self._refresh_spectrum)
 
         controller.started.connect(self._on_started)
         controller.stopped.connect(self._on_stopped)
@@ -95,9 +120,9 @@ class LivePage(Page):
         self._csv_btn.clicked.connect(self._pick_csv)
         self.actions.addWidget(self._csv_btn)
 
-        self._mode = Segmented([("raw", "Brut"), ("filtered", "Filtré")], current="filtered")
-        self._mode.changed.connect(self._on_mode_changed)
-        self.actions.addWidget(self._mode)
+        self._mode_ctrl = Segmented(DISPLAY_MODES, current=self._mode)
+        self._mode_ctrl.changed.connect(self.set_display_mode)
+        self.actions.addWidget(self._mode_ctrl)
 
         self._start_btn = QPushButton("Démarrer")
         self._start_btn.setObjectName("Primary")
@@ -114,9 +139,15 @@ class LivePage(Page):
         row = QHBoxLayout()
         row.setSpacing(16)
 
+        main = QVBoxLayout()
+        main.setSpacing(16)
         plot_card = Card(object_name="PlotCard")
         plot_card.body.addWidget(self._build_plots())
-        row.addWidget(plot_card, stretch=1)
+        main.addWidget(plot_card, stretch=3)
+        self._spectrum_card = self._build_spectrum_card()
+        self._spectrum_card.setVisible(False)
+        main.addWidget(self._spectrum_card, stretch=2)
+        row.addLayout(main, stretch=1)
 
         side = QVBoxLayout()
         side.setSpacing(12)
@@ -134,7 +165,8 @@ class LivePage(Page):
     def _build_plots(self) -> pg.GraphicsLayoutWidget:
         self._glw = pg.GraphicsLayoutWidget()
         self._plots: list[pg.PlotItem] = []
-        self._curves: list[pg.PlotDataItem] = []
+        self._raw_curves: list[pg.PlotDataItem] = []
+        self._filt_curves: list[pg.PlotDataItem] = []
         ref_plot: pg.PlotItem | None = None
         last = self._cfg.n_channels - 1
 
@@ -156,8 +188,39 @@ class LivePage(Page):
             else:
                 ref_plot = plot
             self._plots.append(plot)
-            self._curves.append(plot.plot())
+            # Le brut est ajouté en premier : en mode « les deux », le filtré passe devant.
+            self._raw_curves.append(plot.plot())
+            self._filt_curves.append(plot.plot())
         return self._glw
+
+    def _build_spectrum_card(self) -> Card:
+        card = Card("Spectre")
+        channel_label = QLabel("Voie")
+        channel_label.setObjectName("Muted")
+        card.header.addWidget(channel_label)
+        self._spectrum_channel = QComboBox()
+        self._spectrum_channel.addItems(
+            [self._channel_name(i) for i in range(self._cfg.n_channels)]
+        )
+        self._spectrum_channel.currentIndexChanged.connect(self._on_spectrum_channel_changed)
+        card.header.addWidget(self._spectrum_channel)
+
+        self._spectrum_plot = pg.PlotWidget()
+        item = self._spectrum_plot.getPlotItem()
+        item.setLabel("bottom", "Fréquence (Hz)")
+        item.setLabel("left", "Amplitude (dB)")
+        item.setYRange(*SPECTRUM_DB_RANGE, padding=0)
+        item.setMouseEnabled(x=True, y=True)
+        item.hideButtons()
+        self._spectrum_legend = item.addLegend(offset=(-10, 10))
+        self._spectrum_raw = item.plot(name="Brut")
+        self._spectrum_filt = item.plot(name="Filtré")
+        self._notch_line = pg.InfiniteLine(angle=90, movable=False)
+        item.addItem(self._notch_line)
+        self._set_spectrum_axes()
+        card.body.addWidget(self._spectrum_plot)
+        self._spectrum_plot.setMinimumHeight(180)
+        return card
 
     def _build_metrics_card(self) -> Card:
         card = Card("Acquisition")
@@ -187,7 +250,8 @@ class LivePage(Page):
         lines = [
             (
                 "Passe-bande",
-                f"{fmt_float(cfg.bandpass_low, 0)}–{fmt_float(cfg.bandpass_high, 0)} Hz",
+                f"{fmt_float(cfg.bandpass_low, 0)}–{fmt_float(cfg.bandpass_high, 0)} Hz"
+                f" · ordre {cfg.bandpass_order}",
             ),
             ("Notch secteur", f"{fmt_float(cfg.notch_freq, 0)} Hz · Q {fmt_float(cfg.notch_q, 0)}"),
         ]
@@ -197,12 +261,18 @@ class LivePage(Page):
             block.addWidget(QLabel(title))
             mono = QLabel(detail)
             mono.setObjectName("Mono")
+            mono.setWordWrap(True)
             block.addWidget(mono)
             card.body.addLayout(block)
         self._filter_state = QLabel()
         self._filter_state.setObjectName("Muted")
         self._filter_state.setWordWrap(True)
         card.body.addWidget(self._filter_state)
+
+        self._spectrum_check = QCheckBox("Afficher le spectre (FFT)")
+        self._spectrum_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._spectrum_check.toggled.connect(self.set_spectrum_visible)
+        card.body.addWidget(self._spectrum_check)
         self._update_filter_state()
         return card
 
@@ -211,21 +281,80 @@ class LivePage(Page):
     # ------------------------------------------------------------------
 
     def apply_palette(self, palette: Palette) -> None:
-        """Recolore les graphes (fond, axes, courbes) selon la palette."""
+        """Recolore les graphes (fond, axes, courbes, spectre) selon la palette."""
         self._palette = palette
         self._glw.setBackground(palette.plot_bg)
         axis_pen = pg.mkPen(palette.border_strong)
-        for i, plot in enumerate(self._plots):
-            for name in ("left", "bottom"):
-                axis = plot.getAxis(name)
-                axis.setPen(axis_pen)
-                axis.setTextPen(pg.mkPen(palette.text_faint))
+        text_pen = pg.mkPen(palette.text_faint)
+        for plot in self._plots:
+            self._style_axes(plot, axis_pen, text_pen)
             plot.showGrid(x=False, y=True, alpha=0.25)
-            self._curves[i].setPen(pg.mkPen(palette.channel_color(i), width=1))
+        self._apply_curve_styles()
+
+        self._spectrum_plot.setBackground(palette.plot_bg)
+        spectrum_item = self._spectrum_plot.getPlotItem()
+        self._style_axes(spectrum_item, axis_pen, text_pen)
+        spectrum_item.showGrid(x=True, y=True, alpha=0.2)
+        self._spectrum_raw.setPen(pg.mkPen(palette.text_faint, width=1))
+        self._spectrum_filt.setPen(pg.mkPen(palette.accent, width=1.5))
+        self._notch_line.setPen(pg.mkPen(palette.warning, width=1, style=Qt.PenStyle.DashLine))
+        self._spectrum_legend.setLabelTextColor(palette.text_muted)
+
+    @staticmethod
+    def _style_axes(plot: pg.PlotItem, axis_pen: object, text_pen: object) -> None:
+        for name in ("left", "bottom"):
+            axis = plot.getAxis(name)
+            axis.setPen(axis_pen)
+            axis.setTextPen(text_pen)
+
+    def _apply_curve_styles(self) -> None:
+        """Couleurs et visibilité des courbes selon le mode d'affichage.
+
+        En mode « les deux », le brut passe en gris discret derrière le filtré
+        coloré ; sinon la courbe affichée prend la couleur de sa voie.
+        """
+        show_raw = self._mode in (MODE_RAW, MODE_BOTH) or self._filter is None
+        show_filt = self._mode in (MODE_FILTERED, MODE_BOTH) and self._filter is not None
+        for i, (raw, filt) in enumerate(zip(self._raw_curves, self._filt_curves)):
+            color = self._palette.channel_color(i)
+            raw_color = self._palette.text_faint if show_filt else color
+            raw.setPen(pg.mkPen(raw_color, width=1))
+            filt.setPen(pg.mkPen(color, width=1))
+            raw.setVisible(show_raw)
+            filt.setVisible(show_filt)
 
     # ------------------------------------------------------------------
     # Contrôles
     # ------------------------------------------------------------------
+
+    @property
+    def display_mode(self) -> str:
+        """Mode d'affichage courant : `raw`, `filtered` ou `both`."""
+        return self._mode
+
+    def set_display_mode(self, mode: str) -> None:
+        """Choisit ce qui est dessiné ; l'état du filtre n'est pas modifié."""
+        if mode not in {key for key, _ in DISPLAY_MODES}:
+            raise ValueError(f"Mode d'affichage inconnu : {mode!r}")
+        self._mode = mode
+        if self._mode_ctrl.current() != mode:
+            self._mode_ctrl.set_current(mode)  # réémet changed → revient ici, sans effet
+        self._apply_curve_styles()
+        self._update_filter_state()
+        self._refresh()
+
+    def set_spectrum_visible(self, visible: bool) -> None:
+        """Affiche ou masque le spectre (calculé seulement quand il est visible)."""
+        if self._spectrum_check.isChecked() != visible:
+            self._spectrum_check.setChecked(visible)
+            return  # toggled rappellera cette méthode
+        self._spectrum_card.setVisible(visible)
+        if visible:
+            self._spectrum_avg = [None, None]
+            self._spectrum_timer.start()
+            self._refresh_spectrum()
+        else:
+            self._spectrum_timer.stop()
 
     def start_acquisition(self) -> None:
         """Crée la source choisie et démarre l'acquisition via le contrôleur."""
@@ -255,26 +384,42 @@ class LivePage(Page):
             self._csv_path = Path(path)
             self._csv_btn.setText(self._csv_path.name)
 
-    def _on_mode_changed(self, key: str) -> None:
-        """Remet l'état du filtre à zéro pour éviter une discontinuité."""
-        self._filtered = key == "filtered"
-        self._filter.reset()
-        self._update_filter_state()
+    def _build_filter(self, fs: float, n_channels: int) -> None:
+        """(Re)construit le filtre pour la fréquence et le nombre de voies de la source.
+
+        Si la conception échoue (ex. CSV à 500 Hz : 450 Hz dépasse Nyquist),
+        la page reste utilisable en brut et affiche la raison.
+        """
+        try:
+            self._filter = StreamingFilter(replace(self._cfg, fs=fs, n_channels=n_channels))
+            self._filter_error = None
+        except ValueError as exc:
+            self._filter = None
+            self._filter_error = str(exc)
 
     def _update_filter_state(self) -> None:
-        self._filter_state.setText(
-            "Filtres appliqués à l'affichage."
-            if self._filtered
-            else "Affichage brut : filtres désactivés."
-        )
+        if self._filter is None:
+            text = f"Filtre indisponible pour cette source : {self._filter_error}"
+        elif self._mode == MODE_RAW:
+            text = "Affichage brut (le filtre continue de tourner en arrière-plan)."
+        elif self._mode == MODE_BOTH:
+            text = "Brut en gris, filtré en couleur."
+        else:
+            text = f"Filtre causal stable · pôle max {fmt_float(self._filter.max_pole_radius, 4)}."
+        self._filter_state.setText(text)
 
     # ------------------------------------------------------------------
     # Signaux du contrôleur
     # ------------------------------------------------------------------
 
     def _on_started(self, info: SourceInfo) -> None:
-        self._reset_buffer(info.fs, info.n_channels)
-        self._filter.reset()
+        self._fs = info.fs
+        self._build_filter(info.fs, info.n_channels)
+        self._reset_buffers(info.fs, info.n_channels)
+        self._set_spectrum_axes()
+        self._spectrum_avg = [None, None]
+        self._apply_curve_styles()
+        self._update_filter_state()
         self._fps_times.clear()
         for key in self._metric_labels:
             self._metric_labels[key].setText("—")
@@ -293,11 +438,11 @@ class LivePage(Page):
         self._csv_btn.setEnabled(not running)
 
     def _on_block(self, block: object) -> None:
-        """Reçoit un bloc brut (thread principal) et l'ajoute au tampon."""
+        """Reçoit un bloc brut (thread principal), le filtre et l'ajoute aux tampons."""
         data = np.asarray(block, dtype=np.float64)
-        if self._filtered:
-            data = self._filter.process(data)
-        self._ring.write(data)
+        self._raw_ring.write(data)
+        if self._filter is not None:
+            self._filt_ring.write(self._filter.process(data))
 
     def _on_stats(self, stats: AcquisitionStats) -> None:
         self._metric_labels["fs"].setText(fmt_hz(stats.measured_fs, decimals=0))
@@ -308,19 +453,26 @@ class LivePage(Page):
     # Rendu
     # ------------------------------------------------------------------
 
-    def _reset_buffer(self, fs: float, n_channels: int) -> None:
+    def _reset_buffers(self, fs: float, n_channels: int) -> None:
         capacity = int(self._cfg.display_window_s * fs)
-        self._ring = RingBuffer(capacity, n_channels)
+        self._raw_ring = RingBuffer(capacity, n_channels)
+        self._filt_ring = RingBuffer(capacity, n_channels)
         self._t_axis = np.linspace(0.0, self._cfg.display_window_s, capacity)
 
     def _refresh(self) -> None:
         """Redessine les courbes (~30 fps), seulement si la page est visible."""
         if not self.isVisible():
             return
-        snap = self._ring.snapshot()
-        for i, curve in enumerate(self._curves):
-            if i < snap.shape[1]:
-                curve.setData(self._t_axis, snap[:, i])
+        for curves, ring in (
+            (self._raw_curves, self._raw_ring),
+            (self._filt_curves, self._filt_ring),
+        ):
+            if not curves[0].isVisible():
+                continue
+            snap = ring.snapshot()
+            for i, curve in enumerate(curves):
+                if i < snap.shape[1]:
+                    curve.setData(self._t_axis, snap[:, i])
 
         now = time.monotonic()
         self._fps_times.append(now)
@@ -329,6 +481,35 @@ class LivePage(Page):
             if span > 0:
                 fps = (len(self._fps_times) - 1) / span
                 self._metric_labels["fps"].setText(f"{fps:.0f} fps")
+
+    def _set_spectrum_axes(self) -> None:
+        self._spectrum_plot.getPlotItem().setXRange(0.0, self._fs / 2.0, padding=0)
+        self._notch_line.setValue(self._cfg.notch_freq)
+
+    def _on_spectrum_channel_changed(self, _index: int) -> None:
+        self._spectrum_avg = [None, None]
+        self._refresh_spectrum()
+
+    def _refresh_spectrum(self) -> None:
+        """Calcule, moyenne et dessine le spectre brut et filtré de la voie choisie."""
+        if not self._spectrum_card.isVisible():
+            return
+        channel = self._spectrum_channel.currentIndex()
+        n_fft = min(self._cfg.spectrum_n_fft, self._raw_ring.capacity)
+        if self._raw_ring.n_samples < n_fft or channel >= self._raw_ring.n_channels:
+            return  # pas encore assez de données pour une FFT complète
+
+        alpha = self._cfg.spectrum_smoothing
+        rings = (self._raw_ring, self._filt_ring if self._filter is not None else None)
+        curves = (self._spectrum_raw, self._spectrum_filt)
+        for k, (ring, curve) in enumerate(zip(rings, curves)):
+            if ring is None:
+                self._spectrum_avg[k] = None
+                curve.clear()
+                continue
+            freqs, db = magnitude_spectrum(ring.snapshot()[-n_fft:, channel], self._fs)
+            self._spectrum_avg[k] = smooth_spectrum_db(self._spectrum_avg[k], db, alpha)
+            curve.setData(freqs, self._spectrum_avg[k])
 
     def _channel_name(self, i: int) -> str:
         names = self._cfg.channel_names
