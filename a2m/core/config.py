@@ -43,6 +43,8 @@ class Config:
 
     # Mapping geste → doigts
     mapping_path: Path = Path("models/mapping.json")  # relatif au dossier courant
+    # Modèle 3D articulé de la main (Brunel Hand, préparé par scripts/fetch_hand_model.py)
+    hand_model_path: Path = Path("assets/hand/brunel_right.npz")
 
     # Fenêtrage glissant
     window_ms: float = 200.0
