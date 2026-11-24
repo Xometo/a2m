@@ -15,5 +15,7 @@ def apply_theme(app: QApplication, palette: Palette = PALETTE) -> Palette:
     """
     pg.setConfigOption("background", palette.plot_bg)
     pg.setConfigOption("foreground", palette.text_faint)
-    app.setStyleSheet(render_qss(palette))
+    qss = render_qss(palette)
+    if app.styleSheet() != qss:  # réappliquer restyle tous les widgets existants : coûteux
+        app.setStyleSheet(qss)
     return palette

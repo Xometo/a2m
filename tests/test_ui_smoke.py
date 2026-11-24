@@ -23,6 +23,7 @@ from a2m.ui.pages.record import RecordPage  # noqa: E402
 from a2m.ui.pages.sessions import SessionsPage  # noqa: E402
 from a2m.ui.theme.manager import apply_theme  # noqa: E402
 from a2m.ui.theme.palette import PALETTE  # noqa: E402
+from a2m.ui.widgets.hand_view import HandView  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -38,6 +39,7 @@ def window(app: QApplication) -> Iterator[MainWindow]:
     win.show()
     yield win
     win.close()
+    win.deleteLater()
 
 
 def _pump(seconds: float) -> None:
@@ -60,7 +62,11 @@ def test_window_builds(app: QApplication) -> None:
 
 def test_logo_and_window_icon(window: MainWindow) -> None:
     """Le logo est livré avec le paquet et sert d'icône de fenêtre et de logo de la barre."""
-    from a2m.ui.branding import app_icon, logo_pixmap
+    from a2m.ui.branding import app_icon, ico_path, logo_pixmap
+
+    # Icône .ico livrée avec le paquet : lue par Windows pour la barre des tâches.
+    ico = ico_path()
+    assert ico is not None and ico.suffix == ".ico" and ico.stat().st_size > 0
 
     pixmap = logo_pixmap(44, 2.0)
     assert not pixmap.isNull() and pixmap.width() == 88
@@ -160,6 +166,7 @@ def record_window(app: QApplication, tmp_path: Path) -> Iterator[MainWindow]:
     yield win
     win.controller.stop()
     win.close()
+    win.deleteLater()
 
 
 def _pump_until(predicate: Callable[[], bool], timeout: float) -> None:
@@ -253,21 +260,26 @@ def mapping_page(app: QApplication, tmp_path: Path) -> Iterator[MappingPage]:
     page = MappingPage(Config(mapping_path=tmp_path / "models" / "mapping.json"), PALETTE)
     page.show()
     yield page
+    page.shutdown()
     page.close()
+    page.deleteLater()
 
 
 def test_mapping_page_defaults(mapping_page: MappingPage) -> None:
     assert mapping_page.current_gesture == "repos"
     assert not mapping_page.is_dirty
     assert mapping_page.mapping == GestureMapping().ensure(mapping_page.mapping.labels)
+    assert mapping_page.hand_view is None or mapping_page.hand_view.pose is not None
     mapping_page.select_gesture("main_fermee")
-    assert mapping_page.hand_view.pose == HandPose.uniform(1.0)
+    hand = mapping_page.ensure_hand_loaded()
+    assert hand.pose == HandPose.uniform(1.0)  # pose courante appliquée à la création
     assert mapping_page._sliders["index"].value() == 100
 
 
 def test_mapping_slider_table_and_save(mapping_page: MappingPage, tmp_path: Path) -> None:
     saved: list[GestureMapping] = []
     mapping_page.mapping_saved.connect(saved.append)
+    mapping_page.ensure_hand_loaded()
     mapping_page.select_gesture("pince")
     mapping_page._sliders["majeur"].setValue(40)
 
@@ -326,6 +338,7 @@ def sessions_window(app: QApplication, tmp_path: Path) -> Iterator[MainWindow]:
     yield win
     win.controller.stop()
     win.close()
+    win.deleteLater()
 
 
 def test_sessions_empty_state(sessions_window: MainWindow) -> None:
@@ -386,3 +399,21 @@ def test_sessions_replay_in_live(sessions_window: MainWindow, tmp_path: Path) ->
     _pump(0.4)
     assert sum(received) > 0
     assert path.exists()  # le rejeu ne modifie pas la session
+
+
+def test_mapping_hand_loads_in_background(app: QApplication, tmp_path: Path) -> None:
+    """À la première ouverture, un indicateur s'affiche puis la main 3D le remplace."""
+    page = MappingPage(Config(mapping_path=tmp_path / "m.json"), PALETTE)
+    assert page.hand_view is None
+    # La vue OpenGL existe dès la construction (vide) : l'ajouter à une fenêtre déjà
+    # affichée obligerait Windows à recréer la fenêtre (elle se fermerait et rouvrirait).
+    assert isinstance(page._hand, HandView) and not page._hand.is_loaded
+    page.show()  # démarre le chargement en arrière-plan
+    assert page._hand_stack.currentWidget() is page._loading
+    assert page._loading.spinner.is_spinning
+    _pump_until(lambda: page.hand_view is not None, timeout=10.0)
+    assert page.hand_view is not None
+    assert page._hand_stack.currentWidget() is page.hand_view
+    assert not page._loading.spinner.is_spinning
+    assert page._recenter_btn.isEnabled() == page.hand_view.is_3d_available
+    page.close()

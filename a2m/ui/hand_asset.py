@@ -375,3 +375,43 @@ def build_brunel_rig(tri: npt.ArrayLike, source: str = "") -> HandRig:
         )
     )
     return HandRig(parts, source)
+
+
+def vertex_normals(vertices: npt.ArrayLike, faces: npt.ArrayLike) -> npt.NDArray[np.float32]:
+    """Normales des sommets (moyenne des normales des faces, pondérée par leur aire).
+
+    Calcul vectorisé : pyqtgraph le fait avec une boucle Python sur chaque
+    sommet, ce qui prend plusieurs secondes pour une main de 450 000 triangles.
+    """
+    v = np.asarray(vertices, dtype=np.float64)
+    f = np.asarray(faces, dtype=np.int64)
+    face_n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])  # norme = 2 × aire
+    normals = np.zeros_like(v)
+    for corner in range(3):
+        np.add.at(normals, f[:, corner], face_n)
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    np.divide(normals, length, out=normals, where=length > 0)
+    return normals.astype(np.float32)
+
+
+@dataclass
+class LoadedHand:
+    """Modèle de main prêt à afficher (ou raison de son absence)."""
+
+    rig: HandRig | None
+    normals: list[npt.NDArray[np.float32]]  # une entrée par pièce, même ordre que rig.parts
+    reason: str = ""  # vide si le modèle est chargé
+
+
+def load_hand_model(path: Path | None) -> LoadedHand:
+    """Charge le modèle et précalcule ses normales (sans Qt : utilisable hors du fil principal)."""
+    if path is None:
+        return LoadedHand(None, [], "aucun modèle configuré")
+    path = Path(path)
+    if not path.exists():
+        return LoadedHand(None, [], f"{path} absent (lancer scripts/fetch_hand_model.py)")
+    try:
+        rig = HandRig.load(path)
+    except ValueError as exc:
+        return LoadedHand(None, [], str(exc))
+    return LoadedHand(rig, [vertex_normals(p.vertices, p.faces) for p in rig.parts])

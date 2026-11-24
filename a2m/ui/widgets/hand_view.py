@@ -16,12 +16,12 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QSurfaceFormat, QVector3D
 from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from a2m.core.mapping import HandPose
-from a2m.ui.hand_asset import HandRig
+from a2m.ui.hand_asset import HandRig, LoadedHand, load_hand_model
 from a2m.ui.hand_model import (
     HAND_SPEC,
     PALM_CENTER,
@@ -114,31 +114,50 @@ def _point_transform(p: np.ndarray, radius: float) -> pg.Transform3D:
     return t
 
 
-def load_rig(path: Path | None) -> tuple[HandRig | None, str]:
-    """Charge le modèle maillé ; renvoie (modèle ou None, raison de l'absence)."""
-    if path is None:
-        return None, "aucun modèle configuré"
-    path = Path(path)
-    if not path.exists():
-        return None, f"{path} absent (lancer scripts/fetch_hand_model.py)"
-    try:
-        return HandRig.load(path), ""
-    except ValueError as exc:
-        return None, str(exc)
+def _mesh_data(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray) -> "gl.MeshData":
+    """MeshData avec normales précalculées.
+
+    pyqtgraph calcule sinon les normales avec une boucle Python sur chaque sommet
+    (plusieurs secondes pour 450 000 triangles, interface figée).
+    """
+    meshdata = gl.MeshData(vertexes=vertices, faces=faces)
+    meshdata._vertexNormals = normals  # cache interne de MeshData
+    return meshdata
 
 
 class HandView(QWidget):
     """Vue 3D de la main ; la souris permet de tourner autour."""
 
     def __init__(
-        self, palette: Palette, model_path: Path | None = None, parent: QWidget | None = None
+        self,
+        palette: Palette,
+        model_path: Path | None = None,
+        model: LoadedHand | None = None,
+        deferred: bool = False,
+        parent: QWidget | None = None,
     ) -> None:
+        """
+        Parameters
+        ----------
+        model:
+            Modèle déjà chargé (par exemple dans un autre fil, voir `load_hand_model`).
+            À défaut, `model_path` est chargé ici.
+        deferred:
+            Crée seulement la vue OpenGL, vide ; le modèle viendra par `set_model()`.
+            La vue doit exister avant le premier affichage de la fenêtre : ajouter une
+            première vue OpenGL à une fenêtre déjà affichée oblige Windows à recréer
+            la fenêtre (elle disparaît puis réapparaît).
+        """
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self._pose = HandPose.uniform(0.0)
+        self._palette = palette
         self._view = None
-        self._rig, self._fallback_reason = load_rig(model_path)
+        self._rig: HandRig | None = None
+        self._normals: list = []
+        self._fallback_reason = "chargement en cours"
+        self._loaded = False
         self._items: list = []
         if gl is None:
             label = QLabel("Main 3D indisponible : installer PyOpenGL.")
@@ -154,13 +173,26 @@ class HandView(QWidget):
         view.setMinimumSize(260, 260)
         layout.addWidget(view)
         self._view = view
+        self.apply_palette(palette)
+        if not deferred:
+            self.set_model(model if model is not None else load_hand_model(model_path))
 
+    def set_model(self, model: LoadedHand) -> None:
+        """Construit la main (maillée, ou procédurale si le modèle manque) ; une seule fois."""
+        if self._loaded:
+            return
+        self._loaded = True
+        self._rig = model.rig
+        self._normals = model.normals
+        self._fallback_reason = model.reason
+        if self._view is None:
+            return
         if self._rig is not None:
             self._build_mesh(self._rig)
         else:
             self._build_procedural()
         self.reset_camera()
-        self.apply_palette(palette)
+        self.apply_palette(self._palette)
         self.set_pose(self._pose)
 
     # ------------------------------------------------------------------
@@ -175,7 +207,8 @@ class HandView(QWidget):
 
     def _build_mesh(self, rig: HandRig) -> None:
         self._part_items = {
-            p.name: self._add(gl.MeshData(vertexes=p.vertices, faces=p.faces)) for p in rig.parts
+            p.name: self._add(_mesh_data(p.vertices, p.faces, n))
+            for p, n in zip(rig.parts, self._normals)
         }
         all_v = np.concatenate([p.vertices for p in rig.parts])
         lo, hi = all_v.min(axis=0), all_v.max(axis=0)
@@ -209,6 +242,11 @@ class HandView(QWidget):
         return self._view is not None
 
     @property
+    def is_loaded(self) -> bool:
+        """Vrai une fois le modèle construit (voir `deferred`)."""
+        return self._loaded
+
+    @property
     def uses_mesh_model(self) -> bool:
         """Vrai si le modèle maillé (Brunel) est affiché."""
         return self._rig is not None
@@ -226,7 +264,7 @@ class HandView(QWidget):
     def set_pose(self, pose: HandPose) -> None:
         """Affiche une pose."""
         self._pose = pose
-        if self._view is None:
+        if self._view is None or not self._loaded:
             return
         if self._rig is not None:
             for name, matrix in self._rig.part_transforms(pose).items():
@@ -243,7 +281,7 @@ class HandView(QWidget):
 
     def reset_camera(self) -> None:
         """Remet la caméra dans sa position initiale."""
-        if self._view is None:
+        if self._view is None or not self._loaded:
             return
         if self._rig is not None:
             self._view.setCameraPosition(
@@ -259,9 +297,32 @@ class HandView(QWidget):
 
     def apply_palette(self, palette: Palette) -> None:
         """Recolore la main et le fond."""
+        self._palette = palette
         if self._view is None:
             return
         self._view.setBackgroundColor(palette.plot_bg)
         color = _rgba(palette.hand)
         for item in self._items:
             item.setColor(color)
+
+
+class HandLoader(QThread):
+    """Charge le modèle de main hors du fil principal ; émet `loaded(LoadedHand)`.
+
+    Seule la lecture du fichier et le calcul des normales se font ici : les
+    objets OpenGL sont créés ensuite dans le fil principal (`HandView(model=...)`).
+    """
+
+    loaded = pyqtSignal(object)  # LoadedHand
+
+    def __init__(self, model_path: Path | None, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._path = model_path
+
+    def run(self) -> None:
+        """Charge et émet le résultat (jamais d'exception : la raison est dans LoadedHand)."""
+        try:
+            model = load_hand_model(self._path)
+        except Exception as exc:  # garde-fou : le fil ne doit pas mourir en silence
+            model = LoadedHand(None, [], f"chargement impossible ({exc})")
+        self.loaded.emit(model)

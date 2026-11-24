@@ -3,12 +3,14 @@
 import sys
 from functools import cache
 from importlib import resources
+from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon, QPixmap
 
 APP_NAME = "A2M"
 APP_USER_MODEL_ID = "a2m.banc-essai-emg"  # identifiant Windows de l'application
+APP_DISPLAY_NAME = "A2M — Banc d'essai EMG"
 ICON_SIZES: tuple[int, ...] = (16, 24, 32, 48, 64, 128, 256)
 
 
@@ -39,6 +41,16 @@ def app_icon() -> QIcon:
     for size in ICON_SIZES:
         icon.addPixmap(logo_pixmap(size))
     return icon
+
+
+def ico_path() -> Path | None:
+    """Fichier .ico du logo (icône de la barre des tâches Windows), livré avec le paquet.
+
+    Il n'est pas généré dans AppData : le Python du Microsoft Store y redirige les
+    écritures vers un dossier privé que la barre des tâches ne voit pas.
+    """
+    path = Path(str(resources.files("a2m.ui").joinpath("assets/logo.ico")))
+    return path if path.is_file() else None
 
 
 def register_windows_app_id() -> None:
