@@ -2,7 +2,8 @@
 
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -12,8 +13,11 @@ from PyQt6.QtCore import QCoreApplication  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from a2m.core.config import Config  # noqa: E402
+from a2m.core.dataset import read_session  # noqa: E402
+from a2m.core.protocol import ProtocolSettings  # noqa: E402
 from a2m.ui.main_window import NAV_ITEMS, MainWindow  # noqa: E402
 from a2m.ui.pages.live import LivePage  # noqa: E402
+from a2m.ui.pages.record import RecordPage  # noqa: E402
 from a2m.ui.theme.manager import ThemeManager, load_fonts  # noqa: E402
 from a2m.ui.theme.palette import DARK, LIGHT  # noqa: E402
 
@@ -129,3 +133,109 @@ def test_live_display_modes_and_spectrum(window: MainWindow) -> None:
     assert len(freqs) == Config().spectrum_n_fft // 2 + 1
     assert freqs[-1] == 500.0
     assert db_filt.shape == db_raw.shape
+
+
+# ----------------------------------------------------------------------
+# Enregistrement guidé
+# ----------------------------------------------------------------------
+
+
+def _short_settings(cfg: Config) -> ProtocolSettings:
+    """Séance de 1,2 s : repos 0,2 s puis 2 × (geste 0,3 s + repos 0,2 s)."""
+    return ProtocolSettings.from_config(
+        cfg, gestures=("main_fermee", "pince"), gesture_s=0.3, rest_s=0.2,
+        lead_in_s=0.2, reps=1, transition_pre_s=0.05, transition_post_s=0.1,
+    )  # fmt: skip
+
+
+@pytest.fixture
+def record_window(app: QApplication, tmp_path: Path) -> Iterator[MainWindow]:
+    theme = ThemeManager(app, "light")
+    win = MainWindow(Config(sessions_dir=tmp_path), theme)
+    win.show()
+    win.show_page("record")
+    yield win
+    win.controller.stop()
+    win.close()
+    theme.deleteLater()
+
+
+def _pump_until(predicate: Callable[[], bool], timeout: float) -> None:
+    end = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < end:
+        QCoreApplication.processEvents()
+        time.sleep(0.005)
+
+
+def test_record_full_session(record_window: MainWindow, tmp_path: Path) -> None:
+    """Séance complète sur la source simulée : CSV + JSON écrits, acquisition arrêtée."""
+    page = record_window.pages["record"]
+    assert isinstance(page, RecordPage)
+    finished: list[Path] = []
+    page.recording_finished.connect(finished.append)
+
+    assert page.start_recording(_short_settings(Config()))
+    assert page.is_recording and record_window.controller.is_running
+    _pump_until(lambda: bool(finished), timeout=5.0)
+    _pump_until(lambda: not record_window.controller.is_running, timeout=2.0)
+
+    assert finished, page.last_message
+    assert not page.is_recording
+    assert not record_window.controller.is_running  # la page avait lancé la source
+    df, meta = read_session(finished[0])
+    assert len(df) == 1200
+    assert df["label"].tolist()[:200] == ["repos"] * 200
+    assert set(df["label"]) == {"repos", "main_fermee", "pince"}
+    assert meta["source"] == "Simulée"
+    assert meta["protocol"]["gestures"] == ["main_fermee", "pince"]
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_record_uses_running_acquisition(record_window: MainWindow) -> None:
+    """Si une acquisition tourne déjà, la séance l'utilise et la laisse tourner."""
+    page = record_window.pages["record"]
+    assert isinstance(page, RecordPage)
+    live = record_window.pages["live"]
+    assert isinstance(live, LivePage)
+    finished: list[Path] = []
+    page.recording_finished.connect(finished.append)
+
+    live.start_acquisition()
+    assert page.start_recording(_short_settings(Config()))
+    _pump_until(lambda: bool(finished), timeout=5.0)
+    assert finished
+    assert record_window.controller.is_running
+
+
+def test_record_cancel_and_source_loss(record_window: MainWindow, tmp_path: Path) -> None:
+    """Annulation et arrêt de la source : aucun fichier ne reste."""
+    page = record_window.pages["record"]
+    assert isinstance(page, RecordPage)
+    cancelled: list[str] = []
+    page.recording_cancelled.connect(cancelled.append)
+
+    assert page.start_recording(_short_settings(Config()))
+    _pump(0.3)
+    page.cancel_recording()
+    _pump_until(lambda: not record_window.controller.is_running, timeout=2.0)
+    assert len(cancelled) == 1 and not page.is_recording
+    assert not any(tmp_path.iterdir())
+
+    assert page.start_recording(_short_settings(Config()))
+    _pump(0.3)
+    record_window.controller.stop()  # ex. bouton Arrêter de la page live
+    _pump(0.2)
+    assert len(cancelled) == 2 and "abandonnée" in cancelled[-1]
+    assert not any(tmp_path.iterdir())
+
+
+def test_record_form_validation(record_window: MainWindow) -> None:
+    page = record_window.pages["record"]
+    assert isinstance(page, RecordPage)
+    for check in page._gesture_checks.values():
+        check.setChecked(False)
+    assert not page._start_btn.isEnabled()
+    assert not page.start_recording()
+    page._gesture_checks["pince"].setChecked(True)
+    assert page._start_btn.isEnabled()
+    assert page.settings_from_form().gestures == ("pince",)

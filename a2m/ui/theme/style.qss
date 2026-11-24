@@ -262,3 +262,60 @@ QScrollArea, QScrollArea > QWidget > QWidget {
     background: transparent;
     border: none;
 }
+
+QSpinBox, QDoubleSpinBox, QPlainTextEdit, QLineEdit {
+    background: $surface;
+    border: 1px solid $border_strong;
+    border-radius: 8px;
+    padding: 5px 8px;
+    selection-background-color: $accent;
+    selection-color: $accent_text;
+}
+
+/* Champs numériques sans boutons (réglage au clavier et à la molette). Sans
+   cette règle, Qt réduit la zone de texte à 1 px quand les boutons sont masqués. */
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 0px;
+}
+
+QSpinBox:disabled, QDoubleSpinBox:disabled, QPlainTextEdit:disabled, QLineEdit:disabled {
+    color: $text_faint;
+    border-color: $border;
+}
+
+QCheckBox:disabled {
+    color: $text_faint;
+}
+
+/* ---------- Barres de progression ---------- */
+
+QProgressBar {
+    background: $surface_alt;
+    border: none;
+    border-radius: 4px;
+}
+
+QProgressBar::chunk {
+    background: $accent;
+    border-radius: 4px;
+}
+
+/* ---------- Consigne d'enregistrement ---------- */
+
+QLabel#CueLabel {
+    font-size: 40pt;
+    font-weight: 700;
+}
+
+QLabel#CueHint {
+    color: $text_muted;
+    font-size: 12pt;
+}
+
+QLabel#CueCountdown {
+    font-family: "JetBrains Mono", "Consolas", "DejaVu Sans Mono", monospace;
+    font-size: 36pt;
+    font-weight: 600;
+    color: $accent;
+}
