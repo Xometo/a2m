@@ -417,3 +417,33 @@ def test_mapping_hand_loads_in_background(app: QApplication, tmp_path: Path) -> 
     assert not page._loading.spinner.is_spinning
     assert page._recenter_btn.isEnabled() == page.hand_view.is_3d_available
     page.close()
+
+
+def test_dashboard_coverage(sessions_window: MainWindow, tmp_path: Path) -> None:
+    """La carte de couverture suit les sessions enregistrées et l'objectif d'entraînement."""
+    from a2m.ui.pages.dashboard import DashboardPage
+    from tests.test_sessions import _record
+
+    page = sessions_window.pages["dashboard"]
+    assert isinstance(page, DashboardPage)
+    sessions_window.show_page("dashboard")
+    assert page._coverage_pill.text() == "Aucune session"
+    assert not page._coverage_table.isVisible()
+    page._coverage_btn.click()
+    assert sessions_window.current_page_key() == "record"
+
+    _record(tmp_path, "s1", "2026-11-22T09:00:00")
+    _record(tmp_path, "s2", "2026-11-24T09:00:00")
+    sessions_window.show_page("dashboard")  # relit les sessions
+    cov = page.coverage
+    assert cov is not None and len(cov.sessions) == 2
+    assert page._coverage_pill.text() == "À compléter"
+    assert "encore 1 session" in page._coverage_text.text()
+    table = page._coverage_table
+    assert table.columnCount() == 3  # 2 sessions + total
+    row = list(cov.gestures).index("main_fermee")
+    assert table.item(row, 2).text() == "4"  # 2 répétitions × 2 sessions
+    absent = list(cov.gestures).index("pointer")
+    assert table.item(absent, 0).text() == "—"
+    page._coverage_btn.click()
+    assert sessions_window.current_page_key() == "sessions"

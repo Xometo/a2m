@@ -84,7 +84,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         self.pages: dict[str, Page] = {}
-        dashboard = DashboardPage(config, self.controller)
+        dashboard = DashboardPage(config, self.controller, palette)
         dashboard.navigate_requested.connect(self.show_page)
         self._add_page("dashboard", dashboard)
         self._add_page("live", LivePage(config, self.controller, palette))
