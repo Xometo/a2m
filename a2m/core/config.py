@@ -40,6 +40,10 @@ class Config:
     transition_pre_s: float = 0.25  # marge invalide avant un changement de consigne
     transition_post_s: float = 0.5  # marge invalide après (temps de réaction)
     sessions_dir: Path = Path("data/sessions")  # relatif au dossier courant
+    # Objectif avant entraînement (validation par session crédible) : au moins
+    # N sessions, sur au moins M jours différents, chaque geste dans chacune.
+    min_sessions_for_training: int = 3
+    min_session_days: int = 2
 
     # Mapping geste → doigts
     mapping_path: Path = Path("models/mapping.json")  # relatif au dossier courant

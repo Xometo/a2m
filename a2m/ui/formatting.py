@@ -41,6 +41,13 @@ def fmt_date(value: datetime | None, with_time: bool = True) -> str:
     return f"{text}, {value:%H:%M}" if with_time else text
 
 
+def fmt_day_time(value: datetime | None) -> str:
+    """Date courte sur deux lignes (en-têtes de colonnes) : « 24 nov.\n09:11 »."""
+    if value is None:
+        return "—"
+    return f"{value.day} {_MONTHS[value.month - 1]}\n{value:%H:%M}"
+
+
 def fmt_seconds(seconds: float | None) -> str:
     """Durée courte : « 2 min 23 s », « 45 s », ou « — » si inconnue."""
     if seconds is None:
