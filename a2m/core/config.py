@@ -41,6 +41,9 @@ class Config:
     transition_post_s: float = 0.5  # marge invalide après (temps de réaction)
     sessions_dir: Path = Path("data/sessions")  # relatif au dossier courant
 
+    # Mapping geste → doigts
+    mapping_path: Path = Path("models/mapping.json")  # relatif au dossier courant
+
     # Fenêtrage glissant
     window_ms: float = 200.0
     step_ms: float = 50.0

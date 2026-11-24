@@ -9,14 +9,16 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QCoreApplication  # noqa: E402
+from PyQt6.QtCore import QCoreApplication, Qt  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from a2m.core.config import Config  # noqa: E402
 from a2m.core.dataset import read_session  # noqa: E402
+from a2m.core.mapping import FINGERS, GestureMapping, HandPose, load_mapping  # noqa: E402
 from a2m.core.protocol import ProtocolSettings  # noqa: E402
 from a2m.ui.main_window import NAV_ITEMS, MainWindow  # noqa: E402
 from a2m.ui.pages.live import LivePage  # noqa: E402
+from a2m.ui.pages.mapping import MappingPage  # noqa: E402
 from a2m.ui.pages.record import RecordPage  # noqa: E402
 from a2m.ui.theme.manager import ThemeManager, load_fonts  # noqa: E402
 from a2m.ui.theme.palette import DARK, LIGHT  # noqa: E402
@@ -239,3 +241,74 @@ def test_record_form_validation(record_window: MainWindow) -> None:
     page._gesture_checks["pince"].setChecked(True)
     assert page._start_btn.isEnabled()
     assert page.settings_from_form().gestures == ("pince",)
+
+
+# ----------------------------------------------------------------------
+# Mapping geste → doigts
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def mapping_page(app: QApplication, tmp_path: Path) -> Iterator[MappingPage]:
+    page = MappingPage(Config(mapping_path=tmp_path / "models" / "mapping.json"), DARK)
+    page.show()
+    yield page
+    page.close()
+
+
+def test_mapping_page_defaults(mapping_page: MappingPage) -> None:
+    assert mapping_page.current_gesture == "repos"
+    assert not mapping_page.is_dirty
+    assert mapping_page.mapping == GestureMapping().ensure(mapping_page.mapping.labels)
+    mapping_page.select_gesture("main_fermee")
+    assert mapping_page.hand_view.pose == HandPose.uniform(1.0)
+    assert mapping_page._sliders["index"].value() == 100
+
+
+def test_mapping_slider_table_and_save(mapping_page: MappingPage, tmp_path: Path) -> None:
+    saved: list[GestureMapping] = []
+    mapping_page.mapping_saved.connect(saved.append)
+    mapping_page.select_gesture("pince")
+    mapping_page._sliders["majeur"].setValue(40)
+
+    pose = mapping_page.mapping.pose_for("pince")
+    assert pose.to_dict()["majeur"] == pytest.approx(0.4)
+    assert mapping_page.hand_view.pose == pose
+    row = mapping_page._labels.index("pince")
+    cell = mapping_page._table.item(row, FINGERS.index("majeur"))
+    assert float(cell.data(Qt.ItemDataRole.EditRole)) == pytest.approx(0.4)
+    assert mapping_page.is_dirty
+
+    # Édition dans le tableau d'un autre geste : il devient le geste courant.
+    other = mapping_page._table.item(mapping_page._labels.index("pointer"), 0)
+    other.setData(Qt.ItemDataRole.EditRole, 0.25)
+    assert mapping_page.current_gesture == "pointer"
+    assert mapping_page._sliders["pouce"].value() == 25
+
+    assert mapping_page.save()
+    assert not mapping_page.is_dirty and len(saved) == 1
+    reloaded = load_mapping(tmp_path / "models" / "mapping.json")
+    assert reloaded.pose_for("pince").to_dict()["majeur"] == pytest.approx(0.4)
+    assert reloaded.pose_for("pointer").to_dict()["pouce"] == pytest.approx(0.25)
+
+
+def test_mapping_reset_and_reload(mapping_page: MappingPage) -> None:
+    mapping_page.select_gesture("pince")
+    mapping_page.set_current_pose(HandPose.uniform(0.5))
+    mapping_page.reset_current()
+    assert not mapping_page.is_dirty
+    mapping_page.set_current_pose(HandPose.uniform(0.5))
+    mapping_page.reload()  # abandonne les modifications
+    assert not mapping_page.is_dirty
+    assert mapping_page.mapping.pose_for("pince") == GestureMapping().pose_for("pince")
+
+
+def test_mapping_invalid_file(app: QApplication, tmp_path: Path) -> None:
+    path = tmp_path / "mapping.json"
+    path.write_text('{"format_version": 1, "fingers": [], "gestures": {}}', encoding="utf-8")
+    page = MappingPage(Config(mapping_path=path), LIGHT)
+    assert page._status.text() == "Fichier invalide"
+    assert page.is_dirty  # enregistrer remplacera le fichier invalide
+    assert page.save()
+    assert load_mapping(path) == page.mapping
+    page.close()
