@@ -32,6 +32,15 @@ class DataSource(ABC):
         """Vrai si la source est active."""
         ...
 
+    @property
+    def lost_samples(self) -> int:
+        """Échantillons perdus en transmission depuis `start()` (0 si sans objet).
+
+        Une source matérielle remplace les trous par des valeurs de bouche-trou
+        pour garder l'horloge (index d'échantillon) juste, et les compte ici.
+        """
+        return 0
+
     @abstractmethod
     def start(self) -> None:
         """Démarre l'acquisition."""

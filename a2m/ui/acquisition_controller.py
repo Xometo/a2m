@@ -27,6 +27,7 @@ class AcquisitionStats:
     measured_fs: float | None
     total_samples: int
     elapsed_s: float
+    lost_samples: int = 0  # perdus en transmission et comblés par la source
 
 
 class AcquisitionController(QObject):
@@ -36,16 +37,20 @@ class AcquisitionController(QObject):
     changer de page ne relance jamais la source.
     """
 
-    started = pyqtSignal(object)  # SourceInfo
+    started = pyqtSignal(object)  # SourceInfo ; la source se connecte (peut durer)
+    connected = pyqtSignal()  # la source a démarré : les données arrivent
     stopped = pyqtSignal()
     block_ready = pyqtSignal(object)  # ndarray(block_size, n_channels), données brutes
     stats_updated = pyqtSignal(object)  # AcquisitionStats
+    failed = pyqtSignal(str)  # erreur de la source ; `stopped` suit
 
     def __init__(self, config: Config, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._cfg = config
         self._thread: AcquisitionThread | None = None
         self._info: SourceInfo | None = None
+        self._source: DataSource | None = None
+        self._connected = False
         self._meter = RateMeter(window_s=2.0)
         self._t_start = 0.0
         self._stats_timer = QTimer(self)
@@ -58,6 +63,11 @@ class AcquisitionController(QObject):
         return self._thread is not None and self._thread.isRunning()
 
     @property
+    def is_connected(self) -> bool:
+        """Vrai une fois la source démarrée (connexion établie)."""
+        return self.is_running and self._connected
+
+    @property
     def source_info(self) -> SourceInfo | None:
         """Source active, ou None à l'arrêt."""
         return self._info
@@ -67,24 +77,36 @@ class AcquisitionController(QObject):
         if self.is_running:
             return
         self._info = SourceInfo(label=label, fs=source.fs, n_channels=source.n_channels)
+        self._source = source
+        self._connected = False
         self._meter.reset()
         self._t_start = time.monotonic()
 
         thread = AcquisitionThread(source, block_size=self._cfg.acquisition_block_size)
         thread.block_ready.connect(self._on_block)
         thread.source_exhausted.connect(self.stop)
+        thread.failed.connect(self.failed)
+        thread.source_started.connect(self._on_source_started)
         thread.finished.connect(self._on_thread_finished)
         self._thread = thread
 
         self.started.emit(self._info)
         thread.start()
-        self._stats_timer.start()
 
     def stop(self) -> None:
         """Demande l'arrêt du thread et attend sa fin (2 s au plus)."""
         if self._thread is not None:
             self._thread.requestInterruption()
             self._thread.wait(2000)
+
+    def _on_source_started(self) -> None:
+        if self.sender() is not self._thread:
+            return
+        self._connected = True
+        self._meter.reset()
+        self._t_start = time.monotonic()  # la durée compte depuis la connexion
+        self._stats_timer.start()
+        self.connected.emit()
 
     def _on_block(self, block: object) -> None:
         n = len(block)  # type: ignore[arg-type]
@@ -95,9 +117,12 @@ class AcquisitionController(QObject):
         if self.sender() is not self._thread:
             return  # fin tardive d'un ancien thread
         self._stats_timer.stop()
-        self._publish_stats()
+        if self._connected:
+            self._publish_stats()
+        self._connected = False
         self._thread = None
         self._info = None
+        self._source = None
         self.stopped.emit()
 
     def _publish_stats(self) -> None:
@@ -107,5 +132,6 @@ class AcquisitionController(QObject):
                 measured_fs=self._meter.rate(now),
                 total_samples=self._meter.total_samples,
                 elapsed_s=now - self._t_start,
+                lost_samples=self._source.lost_samples if self._source is not None else 0,
             )
         )

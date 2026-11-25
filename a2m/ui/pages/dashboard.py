@@ -80,6 +80,7 @@ class DashboardPage(Page):
         controller.started.connect(self._on_started)
         controller.stopped.connect(self._on_stopped)
         controller.stats_updated.connect(self._on_stats)
+        controller.connected.connect(lambda: self._source_pill.set_state("En cours", "ok"))
         self._on_stopped()
 
     def _build_stats(self) -> None:
@@ -233,7 +234,7 @@ class DashboardPage(Page):
     # ------------------------------------------------------------------
 
     def _on_started(self, info: SourceInfo) -> None:
-        self._source_pill.set_state("En cours", "ok")
+        self._source_pill.set_state("Connexion…", "neutral")
         self.source_card.set_value(
             info.label, f"{info.n_channels} voies · {fmt_float(info.fs, 0)} Hz nominal"
         )

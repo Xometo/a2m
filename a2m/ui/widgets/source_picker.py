@@ -1,4 +1,4 @@
-"""Choix de la source de données : simulée ou rejeu d'un CSV."""
+"""Choix de la source de données : simulée, rejeu d'un CSV ou MuscleBIT."""
 
 from pathlib import Path
 
@@ -15,10 +15,12 @@ from PyQt6.QtWidgets import (
 from a2m.core.config import Config
 from a2m.core.sources.base import DataSource
 from a2m.core.sources.csv_replay import CsvReplaySource
+from a2m.core.sources.muscle_bit import MuscleBitSource
 from a2m.core.sources.simulated import SimulatedSource
 
 SOURCE_SIMULATED = "Simulée"
 SOURCE_CSV = "Rejeu CSV"
+SOURCE_MUSCLE_BIT = "MuscleBIT"
 
 
 class SourcePicker(QWidget):
@@ -41,7 +43,7 @@ class SourcePicker(QWidget):
         layout.addWidget(label)
 
         self.combo = QComboBox()
-        self.combo.addItems([SOURCE_SIMULATED, SOURCE_CSV])
+        self.combo.addItems([SOURCE_SIMULATED, SOURCE_CSV, SOURCE_MUSCLE_BIT])
         self.combo.currentTextChanged.connect(self._on_source_changed)
         layout.addWidget(self.combo)
 
@@ -58,6 +60,14 @@ class SourcePicker(QWidget):
         """Crée la source choisie ; None si l'utilisateur abandonne ou en cas d'erreur."""
         if self.combo.currentText() == SOURCE_SIMULATED:
             return SimulatedSource(fs=self._cfg.fs, n_channels=self._cfg.n_channels, seed=None)
+        if self.combo.currentText() == SOURCE_MUSCLE_BIT:
+            return MuscleBitSource(
+                address=self._cfg.muscle_bit_address,
+                fs=self._cfg.fs,
+                ports=self._cfg.muscle_bit_ports,
+                plux_dir=self._cfg.plux_dir,
+                timeout_s=self._cfg.muscle_bit_timeout_s,
+            )
         if self._csv_path is None:
             self.pick_csv()
         if self._csv_path is None:

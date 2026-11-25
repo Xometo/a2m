@@ -15,6 +15,8 @@ class AcquisitionThread(QThread):
 
     block_ready = pyqtSignal(object)  # ndarray(block_size, n_channels)
     source_exhausted = pyqtSignal()  # CsvReplaySource sans boucle arrivée en fin
+    source_started = pyqtSignal()  # start() a abouti (connexion établie pour le matériel)
+    failed = pyqtSignal(str)  # erreur de la source (connexion impossible ou perdue)
 
     def __init__(self, source: DataSource, block_size: int = 50) -> None:
         """
@@ -30,8 +32,18 @@ class AcquisitionThread(QThread):
         self._block_size = block_size
 
     def run(self) -> None:
-        """Boucle principale : lit et émet jusqu'à l'interruption ou l'épuisement."""
-        self._source.start()
+        """Boucle principale : lit et émet jusqu'à l'interruption, l'épuisement ou une erreur.
+
+        Une exception de la source (ex. hub éteint) ne tue pas le thread en
+        silence : elle est émise par `failed`, puis le thread se termine.
+        """
+        try:
+            self._source.start()
+        except Exception as exc:
+            self.failed.emit(str(exc))
+            self._safe_stop()
+            return
+        self.source_started.emit()
         try:
             while not self.isInterruptionRequested():
                 try:
@@ -39,6 +51,15 @@ class AcquisitionThread(QThread):
                 except StopIteration:
                     self.source_exhausted.emit()
                     break
+                except Exception as exc:
+                    self.failed.emit(str(exc))
+                    break
                 self.block_ready.emit(block)
         finally:
+            self._safe_stop()
+
+    def _safe_stop(self) -> None:
+        try:
             self._source.stop()
+        except Exception:
+            pass  # source déjà hors service : l'erreur d'origine a été signalée
