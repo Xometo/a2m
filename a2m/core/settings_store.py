@@ -9,6 +9,7 @@ invalide est ignorée (valeur par défaut) et signalée, l'application démarre.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,11 @@ from a2m.core.config import Config
 SETTINGS_PATH = Path("settings.json")  # relatif au dossier courant (racine du projet)
 FORMAT_VERSION = 1
 
+# Adresse d'un appareil PLUX : préfixe facultatif BTH (Bluetooth) ou BLE, puis adresse MAC.
+PLUX_ADDRESS_RE = re.compile(r"(BTH|BLE)?([0-9A-F]{2}:){5}[0-9A-F]{2}")
+
+Value = float | int | bool | str
+
 
 @dataclass(frozen=True)
 class FieldSpec:
@@ -26,13 +32,14 @@ class FieldSpec:
     name: str  # attribut de Config
     group: str
     label: str
-    kind: str  # "float", "int" ou "bool"
+    kind: str  # "float", "int", "bool" ou "address" (adresse PLUX, vide permise)
     minimum: float = 0.0
     maximum: float = 0.0
     step: float = 1.0
     decimals: int = 0
     unit: str = ""
     help: str = ""
+    placeholder: str = ""  # texte grisé d'un champ texte vide
 
 
 FIELDS: tuple[FieldSpec, ...] = (
@@ -67,6 +74,13 @@ FIELDS: tuple[FieldSpec, ...] = (
               "s", "Échantillons marqués non valides avant chaque changement de consigne."),
     FieldSpec("transition_post_s", "Protocole", "Marge après changement", "float", 0, 2, 0.05, 2,
               "s", "Temps de réaction : échantillons non valides après le changement."),
+    # MuscleBIT
+    FieldSpec("muscle_bit_address", "MuscleBIT", "Adresse du hub", "address",
+              help="Ex. BTH98:D3:11:FE:39:8F (OpenSignals ou recherche). Vide : recherche "
+                   "automatique à chaque connexion (~10 s).",
+              placeholder="recherche automatique"),
+    FieldSpec("muscle_bit_timeout_s", "MuscleBIT", "Délai de perte de connexion", "float",
+              0.5, 10, 0.5, 1, "s", "Sans donnée pendant ce délai : acquisition arrêtée."),
     # Objectif
     FieldSpec("min_sessions_for_training", "Objectif avant entraînement", "Sessions minimum",
               "int", 1, 20, 1, 0, "", "Validation par session : il en faut plusieurs, variées."),
@@ -83,13 +97,36 @@ GROUPS: tuple[str, ...] = tuple(dict.fromkeys(f.group for f in FIELDS))
 FIELDS_BY_NAME: dict[str, FieldSpec] = {f.name: f for f in FIELDS}
 
 
-def field_value(cfg: Config, name: str) -> float | int | bool:
+def field_value(cfg: Config, name: str) -> Value:
     """Valeur actuelle d'un réglage."""
     return getattr(cfg, name)
 
 
-def _coerce(spec: FieldSpec, value: Any) -> float | int | bool:
+def normalize_address(text: str) -> str:
+    """Adresse PLUX sans espaces, en majuscules ; une adresse MAC seule reçoit le préfixe BTH.
+
+    OpenSignals affiche l'adresse MAC nue, l'API PLUX attend « BTH » devant.
+    """
+    address = text.strip().upper()
+    if PLUX_ADDRESS_RE.fullmatch(address) and not address.startswith(("BTH", "BLE")):
+        address = "BTH" + address
+    return address
+
+
+def is_valid_address(address: str) -> bool:
+    """Vrai si `address` (normalisée) est vide ou au format PLUX."""
+    return address == "" or PLUX_ADDRESS_RE.fullmatch(address) is not None
+
+
+def _coerce(spec: FieldSpec, value: Any) -> Value:
     """Convertit et vérifie une valeur lue ; lève ValueError si elle est invalide."""
+    if spec.kind == "address":
+        if not isinstance(value, str):
+            raise ValueError("texte attendu")
+        value = normalize_address(value)
+        if not is_valid_address(value):
+            raise ValueError("adresse invalide (ex. BTH98:D3:11:FE:39:8F)")
+        return value
     if spec.kind == "bool":
         if not isinstance(value, bool):
             raise ValueError("booléen attendu")
@@ -126,6 +163,11 @@ def validate(cfg: Config) -> list[str]:
         )
     if cfg.protocol_countdown_s > cfg.protocol_rest_s:
         errors.append("Le compte à rebours ne peut pas dépasser la durée du repos.")
+    if not is_valid_address(cfg.muscle_bit_address):
+        errors.append(
+            "Adresse du MuscleBIT invalide : BTH suivi de six paires hexadécimales "
+            "(ex. BTH98:D3:11:FE:39:8F), ou vide."
+        )
     return errors
 
 
@@ -186,7 +228,7 @@ def save_config(cfg: Config, path: Path = SETTINGS_PATH) -> None:
     tmp.replace(path)
 
 
-def with_value(cfg: Config, name: str, value: float | int | bool) -> Config:
+def with_value(cfg: Config, name: str, value: Value) -> Config:
     """Copie de la configuration avec un réglage modifié (valeur vérifiée)."""
     return replace(cfg, **{name: _coerce(FIELDS_BY_NAME[name], value)})
 

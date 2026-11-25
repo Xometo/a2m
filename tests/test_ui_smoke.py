@@ -559,6 +559,24 @@ def test_settings_validation_revert_defaults(settings_page: SettingsPage) -> Non
     assert page.edited.notch_freq == Config().notch_freq
 
 
+def test_settings_musclebit_address(settings_page: SettingsPage, tmp_path: Path) -> None:
+    """L'adresse du hub se saisit en texte ; mauvaise adresse refusée, MAC nue préfixée BTH."""
+    import json
+
+    page = settings_page
+    page.set_value("muscle_bit_address", "98:d3:11")
+    assert page._status.text() == "À corriger" and not page._save_btn.isEnabled()
+
+    page.set_value("muscle_bit_address", "98:d3:11:fe:39:8f")
+    assert page.edited.muscle_bit_address == "BTH98:D3:11:FE:39:8F"
+    assert page.save()
+    data = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert data["settings"] == {"muscle_bit_address": "BTH98:D3:11:FE:39:8F"}
+
+    page.set_value("muscle_bit_address", "")  # retour à la recherche automatique
+    assert page.edited.muscle_bit_address == ""
+
+
 def test_settings_page_shows_load_warnings(app: QApplication, tmp_path: Path) -> None:
     page = SettingsPage(
         Config(), PALETTE, tmp_path / "s.json", load_warnings=["Réglage inconnu ignoré : x."]
