@@ -1,0 +1,58 @@
+"""Thread d'entraînement : lecture des sessions, validation LOSO, modèle final."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from PyQt6.QtCore import QThread, pyqtSignal
+
+from a2m.core.config import Config
+from a2m.core.ml import LinearModel, LosoResult, SessionWindows, load_sessions, loso, train_model
+
+
+@dataclass
+class TrainingOutcome:
+    """Résultat d'un entraînement (le modèle n'est pas encore enregistré)."""
+
+    sessions: list[SessionWindows]
+    loso: LosoResult
+    model: LinearModel
+
+
+class TrainingWorker(QThread):
+    """Entraîne hors du thread principal : l'interface reste réactive.
+
+    Progression en 2n + 1 étapes : lecture des n sessions, n plis de
+    validation, modèle final.
+    """
+
+    progress = pyqtSignal(int, int, str)  # étape, total, message
+    succeeded = pyqtSignal(object)  # TrainingOutcome
+    failed = pyqtSignal(str)
+
+    def __init__(self, csv_paths: list[Path], classifier: str, config: Config) -> None:
+        super().__init__()
+        self._paths = list(csv_paths)
+        self._kind = classifier
+        self._cfg = config
+
+    def run(self) -> None:
+        """Enchaîne les étapes ; toute erreur est émise par `failed`."""
+        n = len(self._paths)
+        total = 2 * n + 1
+        try:
+            sessions = load_sessions(
+                self._paths, self._cfg, lambda i, _n, msg: self.progress.emit(i, total, msg)
+            )
+            result = loso(
+                sessions,
+                self._kind,
+                self._cfg,
+                lambda i, _n, msg: self.progress.emit(n + i, total, msg),
+            )
+            self.progress.emit(2 * n, total, "Entraînement du modèle final sur toutes les sessions")
+            model = train_model(sessions, self._kind, self._cfg, result)
+        except Exception as exc:  # message affiché tel quel à l'utilisateur
+            self.failed.emit(str(exc))
+            return
+        self.progress.emit(total, total, "Terminé")
+        self.succeeded.emit(TrainingOutcome(sessions, result, model))

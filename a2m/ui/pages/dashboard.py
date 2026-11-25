@@ -16,12 +16,14 @@ from PyQt6.QtWidgets import (
 
 from a2m.core.config import Config
 from a2m.core.coverage import Coverage, compute_coverage
+from a2m.core.ml import CLASSIFIERS, read_history
 from a2m.core.sessions import list_sessions
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
 from a2m.ui.formatting import fmt_day_time, fmt_duration, fmt_float, fmt_hz, fmt_int
 from a2m.ui.gestures import gesture_name
 from a2m.ui.pages.base import Page
 from a2m.ui.theme.palette import PALETTE, Palette
+from a2m.ui.widgets.accuracy_plot import AccuracyPlot
 from a2m.ui.widgets.card import Card, StatCard
 from a2m.ui.widgets.status_pill import StatusPill
 
@@ -46,8 +48,8 @@ def coverage_needs(cov: Coverage) -> str:
 class DashboardPage(Page):
     """Vue d'ensemble : source, débit mesuré, volume reçu, modèle actif, suivi.
 
-    La couverture des gestes × sessions est relue à chaque affichage ; la
-    précision LOSO reste vide tant que l'étape 6 n'est pas faite.
+    La couverture des gestes × sessions et l'historique des modèles sont
+    relus à chaque affichage.
     """
 
     navigate_requested = pyqtSignal(str)  # clé de page
@@ -91,7 +93,7 @@ class DashboardPage(Page):
         self.source_card.body.insertWidget(0, self._source_pill)
         self.fs_card = StatCard("Fréquence mesurée")
         self.samples_card = StatCard("Échantillons reçus")
-        self.model_card = StatCard("Modèle actif", "—", "Aucun modèle entraîné (étape 6)")
+        self.model_card = StatCard("Modèle actif", "—", "Aucun modèle enregistré")
         for col, card in enumerate(
             [self.source_card, self.fs_card, self.samples_card, self.model_card]
         ):
@@ -103,14 +105,18 @@ class DashboardPage(Page):
         row = QHBoxLayout()
         row.setSpacing(16)
         loso = Card("Précision LOSO par version de modèle")
-        label = QLabel(
+        self._loso_empty = QLabel(
             "La courbe de précision (validation par session) apparaîtra ici "
-            "après les premiers entraînements (étape 6)."
+            "après le premier modèle enregistré depuis la page Entraînement."
         )
-        label.setObjectName("Placeholder")
-        label.setWordWrap(True)
-        loso.body.addWidget(label)
-        loso.body.addStretch()
+        self._loso_empty.setObjectName("Placeholder")
+        self._loso_empty.setWordWrap(True)
+        loso.body.addWidget(self._loso_empty)
+        self.loso_plot = AccuracyPlot()
+        loso.body.addWidget(self.loso_plot, stretch=1)
+        train_btn = QPushButton("Ouvrir l'entraînement")
+        train_btn.clicked.connect(lambda: self.navigate_requested.emit("training"))
+        loso.header.addWidget(train_btn)
         row.addWidget(loso, stretch=2)
         row.addWidget(self._build_coverage_card(), stretch=3)
         self.content.addLayout(row)
@@ -226,10 +232,34 @@ class DashboardPage(Page):
             "sessions" if self._coverage and self._coverage.sessions else "record"
         )
 
+    def refresh_models(self) -> None:
+        """Relit l'historique des modèles : modèle actif et courbe de précision."""
+        history = read_history(self._cfg.models_dir)
+        self.loso_plot.set_history(history)
+        has_points = self.loso_plot.n_points > 0
+        self.loso_plot.setVisible(has_points)
+        self._loso_empty.setVisible(not has_points)
+        if not history:
+            self.model_card.set_value("—", "Aucun modèle enregistré")
+            return
+        last = history[-1]
+        accuracy = "—" if last.loso_accuracy is None else f"{100 * last.loso_accuracy:.0f} %"
+        self.model_card.set_value(
+            accuracy,
+            f"{CLASSIFIERS.get(last.classifier, last.classifier)} · {fmt_day_time(last.date)} · "
+            f"{len(last.sessions)} sessions",
+        )
+
+    def apply_palette(self, palette: Palette) -> None:
+        """Couleurs de la courbe de précision."""
+        self._palette = palette
+        self.loso_plot.apply_palette(palette)
+
     def showEvent(self, event) -> None:  # type: ignore[override]
-        """Relit les sessions à chaque affichage (nouvelles séances, suppressions)."""
+        """Relit sessions et modèles à chaque affichage (nouvelles séances, entraînements)."""
         super().showEvent(event)
         self.refresh_coverage()
+        self.refresh_models()
 
     # ------------------------------------------------------------------
 

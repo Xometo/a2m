@@ -60,6 +60,14 @@ class Config:
     window_ms: float = 200.0
     step_ms: float = 50.0
 
+    # Features et entraînement
+    # Seuil des passages par zéro (ZC), dans l'unité du signal filtré (mV pour
+    # le MuscleBIT) : au-dessus du bruit de fond, bien en dessous d'une contraction.
+    zc_threshold_mv: float = 0.01
+    classifier: str = "lda"  # "lda" ou "svm" (SVM linéaire)
+    svm_c: float = 1.0  # régularisation du SVM linéaire
+    models_dir: Path = Path("models")  # relatif au dossier courant
+
     # Affichage
     display_window_s: float = 5.0
     ui_refresh_ms: int = 33  # période de rafraîchissement des courbes (~30 fps)
