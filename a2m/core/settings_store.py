@@ -74,6 +74,12 @@ FIELDS: tuple[FieldSpec, ...] = (
               "s", "Échantillons marqués non valides avant chaque changement de consigne."),
     FieldSpec("transition_post_s", "Protocole", "Marge après changement", "float", 0, 2, 0.05, 2,
               "s", "Temps de réaction : échantillons non valides après le changement."),
+    # Entraînement
+    FieldSpec("zc_threshold_mv", "Entraînement", "Seuil des passages par zéro", "float",
+              0, 0.5, 0.005, 3, "mV",
+              "Écart minimal pour compter un passage par zéro (ignore le bruit de fond)."),
+    FieldSpec("svm_c", "Entraînement", "Régularisation du SVM (C)", "float", 0.01, 100, 0.1,
+              2, "", "Plus petit = frontière plus souple, moins de sur-apprentissage."),
     # MuscleBIT
     FieldSpec("muscle_bit_address", "MuscleBIT", "Adresse du hub", "address",
               help="Ex. BTH98:D3:11:FE:39:8F (OpenSignals ou recherche). Vide : recherche "

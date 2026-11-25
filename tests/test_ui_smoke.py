@@ -10,7 +10,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QCoreApplication, Qt  # noqa: E402
+from PyQt6.QtCore import QCoreApplication, QObject, Qt, pyqtSignal  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from a2m.core.config import Config  # noqa: E402
@@ -584,3 +584,90 @@ def test_settings_page_shows_load_warnings(app: QApplication, tmp_path: Path) ->
     page.show()
     assert page._banner.isVisible() and "inconnu" in page._banner_text.text()
     page.close()
+
+
+# --------------------------------------------------------------------------
+# Entraînement
+# --------------------------------------------------------------------------
+
+
+def test_training_page_end_to_end(app: QApplication, tmp_path: Path) -> None:
+    """Sessions synthétiques → LOSO dans un thread → résultats → modèle enregistré."""
+    from dataclasses import replace
+
+    from a2m.core.ml import LinearModel, read_history
+    from a2m.ui.pages.dashboard import DashboardPage
+    from a2m.ui.pages.training import TrainingPage
+    from tests.test_ml import write_session
+
+    sessions_dir = tmp_path / "sessions"
+    for i in range(3):
+        write_session(sessions_dir, f"2026112{i}_100000", seed=i)
+    cfg = replace(Config(), sessions_dir=sessions_dir, models_dir=tmp_path / "models")
+
+    page = TrainingPage(cfg, PALETTE)
+    page.show()
+    _pump(0.05)
+    assert len(page.selected_sessions()) == 3  # source « test » : cochées par défaut
+    assert not page._save_btn.isEnabled()
+
+    page.set_selected({"20261120_100000"})
+    assert not page._train_btn.isEnabled() and not page.start_training()
+    page.set_selected({"20261120_100000", "20261121_100000", "20261122_100000"})
+    assert page._train_btn.isEnabled()
+
+    assert page.start_training()
+    page.wait_for_training()
+    _pump_until(lambda: not page.is_training and page.outcome is not None, timeout=5.0)
+    outcome = page.outcome
+    assert outcome is not None and outcome.loso.accuracy > 0.9
+    assert page.accuracy_card.value_text().endswith("%")
+    assert page._confusion_table.rowCount() == 5 and page._folds_table.rowCount() == 3
+    assert page._save_btn.isEnabled() and page._train_btn.isEnabled()
+
+    saved: list[Path] = []
+    page.model_saved.connect(saved.append)
+    path = page.save_model()
+    assert path is not None and saved == [path]
+    assert LinearModel.load(path).model_id == outcome.model.model_id
+    assert [h.model_id for h in read_history(cfg.models_dir)] == [outcome.model.model_id]
+    assert page._history_plot.n_points == 1 and not page._save_btn.isEnabled()
+    page.close()
+
+    dashboard = DashboardPage(cfg, AcquisitionControllerStub(), PALETTE)  # type: ignore[arg-type]
+    dashboard.refresh_models()
+    assert dashboard.model_card.value_text().endswith("%")
+    assert dashboard.loso_plot.n_points == 1
+
+
+def test_training_page_reports_failure(app: QApplication, tmp_path: Path) -> None:
+    """Sessions incompatibles : message d'échec, pas de résultat, page réutilisable."""
+    from dataclasses import replace
+
+    from a2m.ui.pages.training import TrainingPage
+    from tests.test_ml import write_session
+
+    sessions_dir = tmp_path / "sessions"
+    write_session(sessions_dir, "20261120_100000", seed=0)
+    write_session(sessions_dir, "20261121_100000", seed=1, channels=["ch1", "ch2"])
+    cfg = replace(Config(), sessions_dir=sessions_dir, models_dir=tmp_path / "models")
+    page = TrainingPage(cfg, PALETTE)
+    page.show()
+    _pump(0.05)
+    assert page.start_training()
+    page.wait_for_training()
+    _pump_until(lambda: not page.is_training, timeout=5.0)
+    _pump(0.05)
+    assert page.outcome is None
+    assert page._progress_text.text().startswith("Échec : Voies différentes")
+    assert page._train_btn.isEnabled()
+    page.close()
+
+
+class AcquisitionControllerStub(QObject):
+    """Contrôleur minimal pour construire le tableau de bord seul."""
+
+    started = pyqtSignal(object)
+    stopped = pyqtSignal()
+    connected = pyqtSignal()
+    stats_updated = pyqtSignal(object)

@@ -1,7 +1,28 @@
 """Contrôle segmenté : boutons exclusifs côte à côte (ex. Brut / Filtré)."""
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import QSize, pyqtSignal
+from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QPushButton, QSizePolicy, QWidget
+
+
+class SegmentButton(QPushButton):
+    """Segment dont la largeur prévoit le texte en gras (style du segment coché).
+
+    Sans cela, le libellé du segment sélectionné, plus large une fois en gras,
+    est rogné.
+    """
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        hint = super().sizeHint()
+        bold = QFont(self.font())
+        bold.setWeight(QFont.Weight.DemiBold)
+        extra = QFontMetrics(bold).horizontalAdvance(
+            self.text()
+        ) - self.fontMetrics().horizontalAdvance(self.text())
+        return QSize(hint.width() + max(0, extra), hint.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.sizeHint()
 
 
 class Segmented(QFrame):
@@ -30,7 +51,7 @@ class Segmented(QFrame):
         self._group.setExclusive(True)
         self._buttons: dict[str, QPushButton] = {}
         for key, label in options:
-            btn = QPushButton(label)
+            btn = SegmentButton(label)
             btn.setObjectName("Segment")
             btn.setCheckable(True)
             btn.setChecked(key == current)

@@ -26,6 +26,7 @@ from a2m.ui.pages.placeholder import PlaceholderPage
 from a2m.ui.pages.record import RecordPage
 from a2m.ui.pages.sessions import SessionsPage
 from a2m.ui.pages.settings import SettingsPage
+from a2m.ui.pages.training import TrainingPage
 from a2m.ui.theme.palette import PALETTE, Palette
 from a2m.ui.widgets.sidebar import NavItem, Sidebar
 from a2m.ui.window_chrome import apply_title_bar_colors, set_taskbar_identity
@@ -44,11 +45,6 @@ NAV_ITEMS: list[NavItem] = [
 
 # Pages pas encore implémentées : (description, étape de la feuille de route)
 _PLACEHOLDERS: dict[str, tuple[str, str]] = {
-    "training": (
-        "Extraction des features (RMS, MAV, ZC, WL), entraînement LDA / SVM linéaire, "
-        "validation leave-one-session-out, matrice de confusion et historique des modèles.",
-        "6",
-    ),
     "prediction": (
         "Prédiction en direct avec lissage par vote majoritaire et main virtuelle 3D.",
         "7",
@@ -104,6 +100,7 @@ class MainWindow(QMainWindow):
         sessions.replay_requested.connect(self.replay_session)
         sessions.new_session_requested.connect(lambda: self.show_page("record"))
         self._add_page("sessions", sessions)
+        self._add_page("training", TrainingPage(config, palette))
         self._add_page("mapping", MappingPage(config, palette))
         settings = SettingsPage(config, palette, settings_path, settings_warnings)
         settings.restart_requested.connect(self.restart_application)
