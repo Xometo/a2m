@@ -611,7 +611,7 @@ def test_training_page_end_to_end(app: QApplication, tmp_path: Path) -> None:
     assert len(page.selected_sessions()) == 3  # source « test » : cochées par défaut
     assert not page._save_btn.isEnabled()
 
-    page.set_selected({"20261120_100000"})
+    page.set_selected(set())
     assert not page._train_btn.isEnabled() and not page.start_training()
     page.set_selected({"20261120_100000", "20261121_100000", "20261122_100000"})
     assert page._train_btn.isEnabled()
@@ -752,4 +752,38 @@ def test_prediction_page_without_model(app: QApplication, tmp_path: Path) -> Non
     assert not page._start_btn.isEnabled()
     assert page._training_btn.isVisible()
     page.shutdown()
+    page.close()
+
+
+def test_training_single_simulated_session(app: QApplication, tmp_path: Path) -> None:
+    """Sans session MuscleBIT : une session simulée suffit pour essayer toute la chaîne."""
+    import json
+    from dataclasses import replace
+
+    from a2m.core.ml import read_history
+    from a2m.ui.pages.training import TrainingPage
+    from tests.test_ml import write_session
+
+    sessions_dir = tmp_path / "sessions"
+    csv = write_session(sessions_dir, "20261124_091137", seed=0)
+    meta_path = csv.with_suffix(".json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["source"] = "Simulée"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    cfg = replace(Config(), sessions_dir=sessions_dir, models_dir=tmp_path / "models")
+
+    page = TrainingPage(cfg, PALETTE)
+    page.show()
+    _pump(0.05)
+    assert len(page.selected_sessions()) == 1  # pas de vraie session : la simulée est cochée
+    assert page._coverage_pill.text() == "Essai"
+    assert "simulées" in page._sessions_text.text()
+    assert page.start_training()
+    page.wait_for_training()
+    _pump_until(lambda: not page.is_training and page.outcome is not None, timeout=5.0)
+    assert page.outcome is not None and page.outcome.loso is None
+    assert page.accuracy_card.value_text() == "—"
+    assert page.save_model() is not None
+    history = read_history(cfg.models_dir)
+    assert len(history) == 1 and history[0].loso_accuracy is None
     page.close()
