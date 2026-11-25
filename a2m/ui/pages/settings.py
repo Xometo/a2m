@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -24,9 +25,11 @@ from a2m.core.settings_store import (
     GROUPS,
     SETTINGS_PATH,
     FieldSpec,
+    Value,
     changed_values,
     field_value,
     load_config,
+    normalize_address,
     save_config,
     validate,
 )
@@ -38,6 +41,7 @@ from a2m.ui.widgets.fields import setup_spin_box
 from a2m.ui.widgets.status_pill import StatusPill
 
 EDITOR_WIDTH = 130
+TEXT_EDITOR_WIDTH = 210  # adresse « BTH98:D3:11:FE:39:8F » en entier
 ZERO_WIDTH_SPACE = "\u200b"  # point de coupure invisible dans les chemins
 
 
@@ -156,6 +160,13 @@ class SettingsPage(Page):
         card.body.addLayout(row)
 
     def _editor(self, spec: FieldSpec) -> QWidget:
+        if spec.kind == "address":
+            line = QLineEdit()
+            line.setPlaceholderText(spec.placeholder)
+            line.setFixedWidth(TEXT_EDITOR_WIDTH)
+            line.setClearButtonEnabled(True)
+            line.textChanged.connect(lambda v, n=spec.name: self._on_edited(n, v))
+            return line
         if spec.kind == "bool":
             check = QCheckBox()
             check.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -252,11 +263,16 @@ class SettingsPage(Page):
         """Vrai si les réglages enregistrés diffèrent de ceux en cours d'utilisation."""
         return changed_values(self._saved, self._running) != {}
 
-    def set_value(self, name: str, value: float | int | bool) -> None:
+    def set_value(self, name: str, value: Value) -> None:
         """Modifie un réglage comme le ferait l'utilisateur (met à jour l'éditeur)."""
-        editor = self._editors[name]
+        self._set_editor(self._editors[name], value)
+
+    @staticmethod
+    def _set_editor(editor: QWidget, value: Value) -> None:
         if isinstance(editor, QCheckBox):
             editor.setChecked(bool(value))
+        elif isinstance(editor, QLineEdit):
+            editor.setText(str(value))
         else:
             editor.setValue(value)  # type: ignore[attr-defined]
 
@@ -289,28 +305,25 @@ class SettingsPage(Page):
         self._updating = True
         try:
             for spec in FIELDS:
-                value = field_value(cfg, spec.name)
-                editor = self._editors[spec.name]
-                if isinstance(editor, QCheckBox):
-                    editor.setChecked(bool(value))
-                else:
-                    editor.setValue(value)  # type: ignore[attr-defined]
+                self._set_editor(self._editors[spec.name], field_value(cfg, spec.name))
         finally:
             self._updating = False
         self._edit = cfg
         self._update_state()
 
-    def _on_edited(self, name: str, value: float | int | bool) -> None:
+    def _on_edited(self, name: str, value: Value) -> None:
         if self._updating:
             return
         spec = next(f for f in FIELDS if f.name == name)
-        coerced = (
-            int(value)
-            if spec.kind == "int"
-            else bool(value)
-            if spec.kind == "bool"
-            else float(value)
-        )
+        coerced: Value
+        if spec.kind == "address":
+            coerced = normalize_address(str(value))  # format vérifié par validate()
+        elif spec.kind == "int":
+            coerced = int(value)
+        elif spec.kind == "bool":
+            coerced = bool(value)
+        else:
+            coerced = float(value)
         self._edit = replace(self._edit, **{name: coerced})
         self._update_state()
 

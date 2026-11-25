@@ -22,7 +22,7 @@ def test_defaults_are_valid_and_within_bounds() -> None:
     assert validate(cfg) == []
     for spec in FIELDS:
         value = getattr(cfg, spec.name)
-        if spec.kind != "bool":
+        if spec.kind in ("int", "float"):
             assert spec.minimum <= value <= spec.maximum, spec.name
     assert changed_values(cfg) == {}
 
@@ -99,3 +99,42 @@ def test_with_value_checks_bounds() -> None:
     assert with_value(Config(), "protocol_reps", 7).protocol_reps == 7
     with pytest.raises(ValueError):
         with_value(Config(), "window_ms", 400)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("BTH98:D3:11:FE:39:8F", "BTH98:D3:11:FE:39:8F"),
+        ("  bth98:d3:11:fe:39:8f ", "BTH98:D3:11:FE:39:8F"),
+        ("BLE00:07:80:4D:2E:76", "BLE00:07:80:4D:2E:76"),
+        ("98:D3:11:FE:39:8F", "BTH98:D3:11:FE:39:8F"),
+        ("", ""),
+    ],
+)
+def test_address_accepted_and_normalized(raw: str, expected: str) -> None:
+    assert with_value(Config(), "muscle_bit_address", raw).muscle_bit_address == expected
+
+
+@pytest.mark.parametrize("raw", ["BTH98:D3:11:FE:39", "USB98:D3:11:FE:39:8F", "hub", 12])
+def test_address_rejected(raw: object) -> None:
+    with pytest.raises(ValueError):
+        with_value(Config(), "muscle_bit_address", raw)  # type: ignore[arg-type]
+    if isinstance(raw, str):
+        assert validate(replace(Config(), muscle_bit_address=raw)) != []
+
+
+def test_address_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    cfg = with_value(Config(), "muscle_bit_address", "BTH98:D3:11:FE:39:8F")
+    save_config(cfg, path)
+    loaded, warnings = load_config(path)
+    assert warnings == []
+    assert loaded.muscle_bit_address == "BTH98:D3:11:FE:39:8F"
+
+
+def test_invalid_address_in_file_is_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"settings": {"muscle_bit_address": "n'importe quoi"}}))
+    loaded, warnings = load_config(path)
+    assert loaded.muscle_bit_address == ""
+    assert any("Adresse du hub" in w for w in warnings)
