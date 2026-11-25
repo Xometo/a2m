@@ -3,14 +3,21 @@
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QProcess, QTimer
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QStackedWidget, QWidget
+from PyQt6.QtCore import QProcess, Qt, QTimer
+from PyQt6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QMainWindow,
+    QMessageBox,
+    QStackedWidget,
+    QWidget,
+)
 
 from a2m.core.config import Config
 from a2m.core.settings_store import SETTINGS_PATH
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
 from a2m.ui.branding import APP_DISPLAY_NAME, APP_USER_MODEL_ID, app_icon, ico_path
-from a2m.ui.formatting import fmt_float, fmt_hz
+from a2m.ui.formatting import fmt_float, fmt_hz, fmt_int
 from a2m.ui.pages.base import Page
 from a2m.ui.pages.dashboard import DashboardPage
 from a2m.ui.pages.live import LivePage
@@ -110,6 +117,9 @@ class MainWindow(QMainWindow):
         self.controller.started.connect(self._on_started)
         self.controller.stopped.connect(self._on_stopped)
         self.controller.stats_updated.connect(self._on_stats)
+        self.controller.failed.connect(self._on_failed)
+        self.controller.connected.connect(self._on_connected)
+        self._last_error: str | None = None
 
         self._apply_palette(palette)
         self.show_page("dashboard")
@@ -152,21 +162,40 @@ class MainWindow(QMainWindow):
 
     def _on_started(self, info: SourceInfo) -> None:
         self.sidebar.set_source_status(
-            "Acquisition en cours",
-            "ok",
-            f"{info.label} · {info.n_channels} voies · {fmt_float(info.fs, 0)} Hz",
+            "Connexion…", "neutral", f"{info.label} · démarrage de la source (jusqu'à ~20 s)"
         )
 
-    def _on_stopped(self) -> None:
-        self.sidebar.set_source_status("Arrêtée", "neutral", "Aucune source active")
-
-    def _on_stats(self, stats: AcquisitionStats) -> None:
+    def _on_connected(self) -> None:
         info = self.controller.source_info
         if info is not None:
             self.sidebar.set_source_status(
                 "Acquisition en cours",
                 "ok",
-                f"{info.label} · {info.n_channels} voies · {fmt_hz(stats.measured_fs, 0)}",
+                f"{info.label} · {info.n_channels} voies · {fmt_float(info.fs, 0)} Hz",
+            )
+
+    def _on_stopped(self) -> None:
+        if self._last_error is not None:
+            self.sidebar.set_source_status("Erreur", "error", self._last_error)
+            self._last_error = None
+        else:
+            self.sidebar.set_source_status("Arrêtée", "neutral", "Aucune source active")
+
+    def _on_failed(self, message: str) -> None:
+        """Erreur de la source : état de la barre latérale et boîte non modale."""
+        self._last_error = message
+        box = QMessageBox(QMessageBox.Icon.Warning, "Acquisition interrompue", message, parent=self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
+
+    def _on_stats(self, stats: AcquisitionStats) -> None:
+        info = self.controller.source_info
+        if info is not None:
+            detail = f"{info.label} · {info.n_channels} voies · {fmt_hz(stats.measured_fs, 0)}"
+            if stats.lost_samples:
+                detail += f" · {fmt_int(stats.lost_samples)} perdus"
+            self.sidebar.set_source_status(
+                "Acquisition en cours", "warn" if stats.lost_samples else "ok", detail
             )
 
     def showEvent(self, event) -> None:  # type: ignore[override]

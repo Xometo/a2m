@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -16,6 +17,7 @@ from a2m.core.config import Config  # noqa: E402
 from a2m.core.dataset import read_session  # noqa: E402
 from a2m.core.mapping import FINGERS, GestureMapping, HandPose, load_mapping  # noqa: E402
 from a2m.core.protocol import ProtocolSettings  # noqa: E402
+from a2m.core.sources.simulated import SimulatedSource  # noqa: E402
 from a2m.ui.main_window import NAV_ITEMS, MainWindow  # noqa: E402
 from a2m.ui.pages.live import LivePage  # noqa: E402
 from a2m.ui.pages.mapping import MappingPage  # noqa: E402
@@ -102,9 +104,14 @@ def test_live_acquisition_simulated(window: MainWindow) -> None:
     stopped: list[bool] = []
     window.controller.stopped.connect(lambda: stopped.append(True))
 
+    connected: list[bool] = []
+    window.controller.connected.connect(lambda: connected.append(True))
     live.start_acquisition()
     assert window.controller.is_running
+    assert window.sidebar._source_pill.text() == "Connexion…"  # avant le démarrage de la source
     _pump(1.3)
+    assert connected == [True] and window.controller.is_connected
+    assert window.sidebar._source_pill.text() == "Acquisition en cours"
     window.controller.stop()
     _pump(0.1)
 
@@ -113,6 +120,57 @@ def test_live_acquisition_simulated(window: MainWindow) -> None:
     assert stopped == [True]
     assert not window.controller.is_running
     assert window.controller.source_info is None
+
+
+class _BrokenSource(SimulatedSource):
+    """Source simulée qui perd la connexion après quelques blocs (ex. hub éteint)."""
+
+    def __init__(self, fail_on_start: bool = False) -> None:
+        super().__init__(fs=1000, n_channels=4, seed=0)
+        self._fail_on_start = fail_on_start
+        self._reads = 0
+
+    def start(self) -> None:
+        if self._fail_on_start:
+            raise RuntimeError("Aucun appareil PLUX trouvé")
+        super().start()
+
+    def read(self, n: int) -> np.ndarray:
+        self._reads += 1
+        if self._reads > 3:
+            raise RuntimeError("Plus de données depuis 2 s")
+        return super().read(n)
+
+
+@pytest.mark.parametrize("fail_on_start", [True, False])
+def test_source_failure_is_reported(window: MainWindow, fail_on_start: bool) -> None:
+    """Une erreur de la source arrête l'acquisition et s'affiche, sans tuer le thread en silence."""
+    errors: list[str] = []
+    stopped: list[bool] = []
+    window.controller.failed.connect(errors.append)
+    window.controller.stopped.connect(lambda: stopped.append(True))
+
+    window.controller.start(_BrokenSource(fail_on_start), "Test")
+    _pump_until(lambda: bool(stopped), timeout=3.0)
+
+    assert len(errors) == 1 and stopped == [True]
+    assert window.controller.is_connected is False
+    assert not window.controller.is_running
+    assert window.sidebar._source_pill.text() == "Erreur"
+    assert errors[0] in window.sidebar._source_detail.text()
+
+
+def test_source_picker_offers_musclebit(window: MainWindow) -> None:
+    """Le MuscleBIT est proposé ; la source est créée sans se connecter (connexion au start)."""
+    from a2m.core.sources.muscle_bit import MuscleBitSource
+    from a2m.ui.widgets.source_picker import SOURCE_MUSCLE_BIT
+
+    live = window.pages["live"]
+    assert isinstance(live, LivePage)
+    live._picker.combo.setCurrentText(SOURCE_MUSCLE_BIT)
+    source = live._picker.create_source()
+    assert isinstance(source, MuscleBitSource)
+    assert source.n_channels == 4 and source.fs == 1000.0 and not source.is_running
 
 
 def test_live_display_modes_and_spectrum(window: MainWindow) -> None:

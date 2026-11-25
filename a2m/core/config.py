@@ -17,6 +17,12 @@ class Config:
     n_channels: int = 4
     channel_names: list[str] = field(default_factory=lambda: ["ch1", "ch2", "ch3", "ch4"])
 
+    # Source MuscleBIT (API PLUX)
+    muscle_bit_address: str = ""  # vide = recherche du seul appareil visible (~10 s)
+    muscle_bit_ports: list[int] = field(default_factory=lambda: [1, 2, 3, 4])  # A1..A4
+    muscle_bit_timeout_s: float = 2.0  # sans donnée pendant ce délai : connexion perdue
+    plux_dir: Path = Path("vendor/plux")  # plux.pyd + DLL FT4222 (relatif au dossier courant)
+
     # Filtre DSP
     bandpass_low: float = 20.0
     bandpass_high: float = 450.0
