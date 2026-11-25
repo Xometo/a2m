@@ -72,6 +72,9 @@ class PredictionPage(Page):
         self._model_error = ""
         self._mapping = GestureMapping()
         self._predictor: LivePredictor | None = None
+        # Suivi par les signaux started/stopped : `started` part avant le lancement du
+        # thread, quand `controller.is_running` vaut encore False.
+        self._running = False
         self._fs = config.fs
         self._history: deque[TimelinePoint] = deque()
         self._last: Prediction | None = None
@@ -336,12 +339,13 @@ class PredictionPage(Page):
         self._ctrl.start(source, self._picker.label())
 
     def _update_start_enabled(self) -> None:
-        running = self._ctrl.is_running
+        running = self._running
         self._start_btn.setEnabled(not running and self._model is not None)
         self._stop_btn.setEnabled(running)
         self._picker.setEnabled(not running)
 
     def _on_started(self, info: SourceInfo) -> None:
+        self._running = True
         self.reload_model()
         self._history.clear()
         self._pred_times.clear()
@@ -365,6 +369,7 @@ class PredictionPage(Page):
         self._timer.start()
 
     def _on_stopped(self) -> None:
+        self._running = False
         self._predictor = None
         self._timer.stop()
         self._update_start_enabled()

@@ -715,6 +715,8 @@ def test_prediction_page_replay(app: QApplication, tmp_path: Path) -> None:
     assert len(visible_bars) == len(page.model.classes)
 
     controller.start(CsvReplaySource(paths[0], replay_speed=4.0, loop=True), "Rejeu CSV")
+    # Boutons à jour dès le signal `started` (avant même le lancement du thread).
+    assert page._stop_btn.isEnabled() and not page._start_btn.isEnabled()
     _pump(0.1)
     assert page.predictor is not None
     _pump_until(lambda: len(page.history) > 40, timeout=5.0)
@@ -737,6 +739,7 @@ def test_prediction_page_incompatible_source(app: QApplication, tmp_path: Path) 
     controller.start(SimulatedSource(fs=1000, n_channels=2, seed=0), "Simulée")
     _pump(0.2)
     assert page.predictor is None
+    assert page._stop_btn.isEnabled()  # source incompatible : on peut quand même l'arrêter
     assert page._state_pill.text() == "Source incompatible"
     assert "voies" in page._gesture_sub.text()
     controller.stop()
@@ -786,4 +789,20 @@ def test_training_single_simulated_session(app: QApplication, tmp_path: Path) ->
     assert page.save_model() is not None
     history = read_history(cfg.models_dir)
     assert len(history) == 1 and history[0].loso_accuracy is None
+    page.close()
+
+
+def test_prediction_page_buttons(app: QApplication, tmp_path: Path) -> None:
+    """Démarrer depuis la page, puis Arrêter : le bouton Arrêter est actif et arrête."""
+    _cfg, controller, page, _ = _prediction_setup(tmp_path)
+    page._start_btn.click()  # source simulée par défaut, 4 voies à 1 kHz
+    assert page._stop_btn.isEnabled() and not page._start_btn.isEnabled()
+    assert not page._picker.isEnabled()
+    _pump_until(lambda: page.predictor is not None and len(page.history) > 0, timeout=3.0)
+    page._stop_btn.click()
+    _pump_until(lambda: not controller.is_running, timeout=3.0)
+    _pump(0.05)
+    assert not page._stop_btn.isEnabled() and page._start_btn.isEnabled()
+    assert page._picker.isEnabled()
+    page.shutdown()
     page.close()
