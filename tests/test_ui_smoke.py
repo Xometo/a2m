@@ -632,18 +632,25 @@ def test_training_page_end_to_end(app: QApplication, tmp_path: Path) -> None:
     assert page.accuracy_card.value_text().endswith("%")
     assert page._confusion_table.rowCount() == 5 and page._folds_table.rowCount() == 3
     assert page._save_btn.isEnabled() and page._train_btn.isEnabled()
-    # Animation : de vraies fenêtres, rejouée puis arrêtée sans erreur de dessin.
-    anim = page.animation
-    assert anim.n_windows == 12 and anim.is_playing
-    _pump(0.4)
-    anim.grab()  # dessin pendant la lecture
+    # Fenêtre d'entraînement : ouverte au lancement, poids des 3 plis, puis démonstration.
+    dialog = page.training_dialog
+    anim = dialog.animation
+    assert dialog.isVisible()
+    assert anim.folds_seen == 3
+    assert anim.n_windows == 12 and anim.is_playing and dialog.current_step == 3
+    _pump(0.5)
+    anim.grab()  # dessin pendant la démonstration
     assert anim.correct >= 10
     anim.stop()
-    assert not anim.is_playing
     anim.grab()  # dessin des poids seuls
-    page._replay_btn.click()
-    assert anim.is_playing
-    anim.stop()
+    dialog._check_demo_end()
+    assert dialog.current_step == 4 and dialog._close_btn.text() == "Fermer"
+    dialog.close()
+    assert page._show_btn.isEnabled()
+    page._show_btn.click()  # rouvre et rejoue
+    assert dialog.isVisible() and anim.is_playing
+    dialog.close()
+    assert not anim.is_animating
 
     saved: list[Path] = []
     page.model_saved.connect(saved.append)
@@ -854,6 +861,8 @@ def test_custom_gesture_from_mapping_to_record(app: QApplication, tmp_path: Path
     assert mapping._table.rowCount() == 6 and mapping._delete_btn.isEnabled()
     with pytest.raises(ValueError, match="existe déjà"):
         mapping.add_gesture("pouce LEVÉ")
+    # Création enregistrée tout de suite, sans emporter les autres modifications.
+    assert label in load_mapping(cfg.mapping_path).labels and not mapping.is_dirty
     pose = HandPose((0.0, 1.0, 1.0, 1.0, 1.0))
     mapping.set_current_pose(pose)
     assert mapping.is_dirty and mapping.save()
@@ -864,8 +873,13 @@ def test_custom_gesture_from_mapping_to_record(app: QApplication, tmp_path: Path
     assert record._gesture_checks[label].text() == "Pouce levé"
     assert label in record.settings_from_form().gestures
 
-    mapping.remove_current()
-    assert label not in mapping.labels and mapping.save()
+    mapping.select_gesture("pince")
+    mapping.set_current_pose(HandPose.uniform(0.5))  # modification non enregistrée
+    mapping.select_gesture(label)
+    assert mapping.remove_current()  # sans bouton Enregistrer
+    assert label not in mapping.labels and label not in load_mapping(cfg.mapping_path).labels
+    assert mapping.is_dirty  # la modification de « pince » reste à enregistrer
+    assert load_mapping(cfg.mapping_path).pose_for("pince") != HandPose.uniform(0.5)
     record.refresh_gestures()
     assert label not in record._gesture_checks
     reloaded = MappingPage(cfg, PALETTE)

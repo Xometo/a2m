@@ -44,6 +44,7 @@ MODEL_PREFIX = "model_"
 CLASSIFIERS: dict[str, str] = {"lda": "LDA", "svm": "SVM linéaire"}
 
 Progress = Callable[[int, int, str], None]  # (étape, total, message)
+FoldCallback = Callable[[int, "npt.NDArray[np.float64]", list[str]], None]  # pli, coef, classes
 
 
 class TrainingError(ValueError):
@@ -236,11 +237,14 @@ def loso(
     kind: str,
     cfg: Config,
     progress: Progress | None = None,
+    on_fold: FoldCallback | None = None,
 ) -> LosoResult:
     """Validation par session : chaque session sert une fois de test, les autres d'entraînement.
 
     Les fenêtres d'une même session ne sont jamais réparties entre
-    entraînement et test.
+    entraînement et test. `on_fold(i, coef, classes)` reçoit les poids de
+    chaque modèle intermédiaire, alignés sur toutes les classes (zéros pour
+    une classe absente de l'entraînement du pli).
     """
     check_compatible(sessions)
     if len(sessions) < 2:
@@ -257,6 +261,12 @@ def loso(
         if len(set(y_train.tolist())) < 2:
             raise TrainingError("Les sessions d'entraînement ne contiennent qu'une seule classe.")
         model = make_classifier(kind, cfg).fit(X_train, y_train)
+        if on_fold is not None:
+            coef, _, fold_classes = _linear_parts(model)
+            aligned = np.zeros((len(classes), coef.shape[1]))
+            for row, c in zip(coef, fold_classes, strict=True):
+                aligned[classes.index(c)] = row
+            on_fold(i, aligned, classes)
         y_pred = model.predict(test.X)
         confusion += confusion_matrix(test.y, y_pred, labels=classes)
         folds.append(

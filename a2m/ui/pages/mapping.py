@@ -115,7 +115,7 @@ class MappingPage(Page):
         self.actions.addWidget(self._new_btn)
         self._delete_btn = QPushButton("Supprimer le geste")
         self._delete_btn.setObjectName("Danger")
-        self._delete_btn.clicked.connect(self.remove_current)
+        self._delete_btn.clicked.connect(self.confirm_remove_current)
         self.actions.addWidget(self._delete_btn)
         self._defaults_btn = QPushButton("Tout rétablir")
         self._defaults_btn.setToolTip("Valeurs par défaut pour tous les gestes")
@@ -305,13 +305,17 @@ class MappingPage(Page):
     def add_gesture(self, name: str) -> str:
         """Crée un geste (main ouverte au départ) et le sélectionne ; renvoie son étiquette.
 
-        Lève ValueError si le nom est vide ou si le geste existe déjà. Le geste
-        n'est proposé à l'enregistrement qu'une fois le mapping enregistré.
+        Lève ValueError si le nom est vide ou si le geste existe déjà, OSError
+        si le fichier ne peut pas être écrit. La création est enregistrée tout de
+        suite : le geste est aussitôt proposé dans la page Enregistrement. Les
+        autres modifications en cours restent à enregistrer.
         """
         label = make_label(name)
         if label in self._labels:
             raise ValueError(f"Le geste « {gesture_name(label)} » existe déjà.")
-        self._mapping.set_pose(label, HandPose.uniform(0.0))
+        pose = HandPose.uniform(0.0)
+        self._persist(lambda m: m.set_pose(label, pose))
+        self._mapping.set_pose(label, pose)
         self._labels.append(label)
         self._rebuild_table()
         self._refresh_all()
@@ -325,17 +329,36 @@ class MappingPage(Page):
             return
         try:
             self.add_gesture(name)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Nouveau geste", str(exc))
 
-    def remove_current(self) -> None:
-        """Retire le geste sélectionné s'il a été créé ici (à enregistrer ensuite).
-
-        Les sessions déjà enregistrées avec ce geste ne sont pas modifiées.
-        """
+    def confirm_remove_current(self) -> None:
+        """Demande confirmation, puis supprime le geste sélectionné."""
         label = self._current
         if not self.is_custom(label):
             return
+        answer = QMessageBox.question(
+            self,
+            "Supprimer le geste",
+            f"Supprimer « {gesture_name(label)} » ? Il ne sera plus proposé à "
+            "l'enregistrement. Les sessions déjà enregistrées ne sont pas modifiées.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            try:
+                self.remove_current()
+            except OSError as exc:
+                QMessageBox.warning(self, "Supprimer le geste", str(exc))
+
+    def remove_current(self) -> bool:
+        """Supprime le geste sélectionné s'il a été créé ici ; renvoie True si c'est fait.
+
+        La suppression est enregistrée tout de suite (le geste disparaît de la
+        page Enregistrement). Les sessions déjà enregistrées ne sont pas modifiées.
+        """
+        label = self._current
+        if not self.is_custom(label):
+            return False
+        self._persist(lambda m: m.remove(label))
         self._mapping.remove(label)
         index = self._labels.index(label)
         self._labels.remove(label)
@@ -343,6 +366,15 @@ class MappingPage(Page):
         self._rebuild_table()
         self._refresh_all()
         self.select_gesture(self._current)
+        return True
+
+    def _persist(self, change) -> None:  # type: ignore[no-untyped-def]
+        """Applique `change` au mapping enregistré et l'écrit, sans les autres modifications."""
+        saved = self._saved.copy()
+        change(saved)
+        save_mapping(saved, self._cfg.mapping_path)
+        self._saved = saved
+        self.mapping_saved.emit(saved.copy())
 
     def _rebuild_table(self) -> None:
         """Une ligne par geste de `_labels`."""

@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import numpy as np
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QPainter
 from PyQt6.QtWidgets import (
@@ -32,9 +31,9 @@ from a2m.ui.theme.palette import Palette
 from a2m.ui.training_worker import TrainingOutcome, TrainingWorker
 from a2m.ui.widgets.accuracy_plot import AccuracyPlot
 from a2m.ui.widgets.card import Card, StatCard
-from a2m.ui.widgets.model_animation import ModelAnimation
 from a2m.ui.widgets.segmented import Segmented
 from a2m.ui.widgets.status_pill import StatusPill
+from a2m.ui.widgets.training_dialog import TrainingDialog
 
 SIMULATED_SOURCES = ("Simulée",)  # décochées par défaut : signal sans rapport avec le geste
 ROW_HEIGHT = 32
@@ -111,6 +110,12 @@ class TrainingPage(Page):
             config.classifier if config.classifier in CLASSIFIERS else "lda",
         )
         self.actions.addWidget(self._classifier)
+        self._show_btn = QPushButton("Le modèle en action")
+        self._show_btn.setToolTip("Rejouer l'animation du dernier entraînement")
+        self._show_btn.setEnabled(False)
+        self._show_btn.clicked.connect(self.show_model_in_action)
+        self.actions.addWidget(self._show_btn)
+        self._dialog: TrainingDialog | None = None
         self._train_btn = QPushButton("Entraîner")
         self._train_btn.setObjectName("Primary")
         self._train_btn.clicked.connect(self.start_training)
@@ -125,7 +130,6 @@ class TrainingPage(Page):
         body.setSpacing(16)
         body.addWidget(self._build_sessions_card())
         body.addLayout(self._build_stats())
-        body.addWidget(self._build_animation_card())
         body.addLayout(self._build_results())
         body.addWidget(self._build_history_card())
         body.addStretch()
@@ -178,25 +182,6 @@ class TrainingPage(Page):
         for card in (self.accuracy_card, self.balanced_card, self.worst_card, self.windows_card):
             row.addWidget(card, stretch=1)
         return row
-
-    def _build_animation_card(self) -> Card:
-        card = Card("Le modèle en action")
-        self._replay_btn = QPushButton("Rejouer")
-        self._replay_btn.setEnabled(False)
-        self._replay_btn.clicked.connect(lambda: self.animation.play())
-        card.header.addWidget(self._replay_btn)
-        text = QLabel(
-            "LDA et SVM linéaire calculent, pour chaque geste, une somme pondérée des 16 "
-            "features ; le score le plus haut l'emporte. C'est un réseau de neurones à une "
-            "seule couche, sans couche cachée : c'est ce qui le rend si simple à porter sur "
-            "l'ESP32. Ci-dessous, de vraies fenêtres de vos sessions traversent le modèle."
-        )
-        text.setObjectName("Muted")
-        text.setWordWrap(True)
-        card.body.addWidget(text)
-        self.animation = ModelAnimation(self._palette)
-        card.body.addWidget(self.animation)
-        return card
 
     def _build_results(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -367,6 +352,10 @@ class TrainingPage(Page):
         worker.failed.connect(self._on_failed)
         worker.finished.connect(self._on_worker_finished)
         self._worker = worker
+        dialog = self.training_dialog
+        dialog.attach(worker, self._classifier.current(), len(selected))
+        dialog.show()
+        dialog.raise_()
         self._set_busy(True)
         self._progress_text.setText("Préparation…")
         worker.start()
@@ -394,12 +383,7 @@ class TrainingPage(Page):
             f"{len(outcome.sessions)} session{'s' if len(outcome.sessions) > 1 else ''}."
         )
         self._show_outcome(outcome)
-        X = np.vstack([s.X for s in outcome.sessions])
-        y = np.concatenate([s.y for s in outcome.sessions])
-        self.animation.set_data(outcome.model, X, y)
-        self._replay_btn.setEnabled(True)
-        if self.isVisible():
-            self.animation.play()
+        self._show_btn.setEnabled(True)
 
     def _on_failed(self, message: str) -> None:
         self._progress_text.setText(f"Échec : {message}")
@@ -409,6 +393,22 @@ class TrainingPage(Page):
             self._worker = None
             self._set_busy(False)
             self._update_selection_state()
+
+    @property
+    def training_dialog(self) -> TrainingDialog:
+        """Fenêtre d'entraînement (créée à la première utilisation)."""
+        if self._dialog is None:
+            self._dialog = TrainingDialog(self._palette, self)
+        return self._dialog
+
+    def show_model_in_action(self) -> None:
+        """Rouvre la fenêtre et rejoue la démonstration du dernier entraînement."""
+        if self._outcome is None or self.is_training:
+            return
+        dialog = self.training_dialog
+        dialog.show_outcome(self._outcome)
+        dialog.show()
+        dialog.raise_()
 
     def wait_for_training(self, timeout_ms: int = 60000) -> None:
         """Attend la fin de l'entraînement en cours (tests, fermeture)."""
@@ -558,7 +558,8 @@ class TrainingPage(Page):
         """Couleurs de la courbe et de la matrice de confusion."""
         self._palette = palette
         self._history_plot.apply_palette(palette)
-        self.animation.apply_palette(palette)
+        if self._dialog is not None:
+            self._dialog.apply_palette(palette)
         if self._outcome is not None:
             self._fill_confusion(self._outcome.loso)
 

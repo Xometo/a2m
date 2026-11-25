@@ -6,6 +6,7 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from a2m.core.config import Config
+from a2m.core.features import feature_names
 from a2m.core.ml import LinearModel, LosoResult, SessionWindows, load_sessions, loso, train_model
 
 
@@ -27,6 +28,7 @@ class TrainingWorker(QThread):
     """
 
     progress = pyqtSignal(int, int, str)  # étape, total, message
+    fold_weights = pyqtSignal(object, object, object)  # coef (K, F), classes, noms des features
     succeeded = pyqtSignal(object)  # TrainingOutcome
     failed = pyqtSignal(str)
 
@@ -46,12 +48,14 @@ class TrainingWorker(QThread):
                 self._paths, self._cfg, lambda i, _n, msg: self.progress.emit(i, total, msg)
             )
             result = None
+            names = feature_names(sessions[0].channel_names)
             if folds:
                 result = loso(
                     sessions,
                     self._kind,
                     self._cfg,
                     lambda i, _n, msg: self.progress.emit(n + i, total, msg),
+                    lambda _i, coef, classes: self.fold_weights.emit(coef, classes, names),
                 )
             self.progress.emit(
                 n + folds, total, "Entraînement du modèle final sur toutes les sessions"
