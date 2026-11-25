@@ -11,6 +11,7 @@ ou un avancement (progression, curseurs, compte à rebours) ; vert, orange
 et rouge pour les seuls états.
 """
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
 # Champs dessinés hors QSS (pyqtgraph, OpenGL) : pas de jeton $nom correspondant.
@@ -63,6 +64,15 @@ class Palette:
     def channel_color(self, index: int) -> str:
         """Couleur de la voie `index` (cyclique si plus de voies que de couleurs)."""
         return self.channels[index % len(self.channels)]
+
+    def gesture_color(self, label: str, gestures: Sequence[str], rest_label: str = "repos") -> str:
+        """Couleur d'un geste dans une liste de gestes : gris discret pour le repos,
+        couleurs des voies pour les autres, dans l'ordre de la liste."""
+        if label == rest_label:
+            return self.border_strong
+        others = [g for g in gestures if g != rest_label]
+        index = others.index(label) if label in others else len(others)
+        return self.channel_color(index)
 
 
 PALETTE = Palette(

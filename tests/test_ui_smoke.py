@@ -11,7 +11,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QCoreApplication, QObject, Qt, pyqtSignal  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QProgressBar  # noqa: E402
 
 from a2m.core.config import Config  # noqa: E402
 from a2m.core.dataset import read_session  # noqa: E402
@@ -671,3 +671,85 @@ class AcquisitionControllerStub(QObject):
     stopped = pyqtSignal()
     connected = pyqtSignal()
     stats_updated = pyqtSignal(object)
+
+
+# --------------------------------------------------------------------------
+# Prédiction
+# --------------------------------------------------------------------------
+
+
+def _prediction_setup(tmp_path: Path, with_model: bool = True):  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from a2m.core.ml import load_sessions, save_model, train_model
+    from a2m.ui.acquisition_controller import AcquisitionController
+    from a2m.ui.pages.prediction import PredictionPage
+    from tests.test_ml import write_session
+
+    cfg = replace(
+        Config(),
+        sessions_dir=tmp_path / "sessions",
+        models_dir=tmp_path / "models",
+        mapping_path=tmp_path / "mapping.json",
+        finger_travel_s=0.3,
+    )
+    paths = [write_session(cfg.sessions_dir, f"s{i}", seed=i) for i in range(2)]
+    if with_model:
+        model = train_model(load_sessions(paths, cfg), "lda", cfg)
+        save_model(model, cfg.models_dir)
+    controller = AcquisitionController(cfg)
+    page = PredictionPage(cfg, controller, PALETTE)
+    page.show()
+    return cfg, controller, page, paths
+
+
+def test_prediction_page_replay(app: QApplication, tmp_path: Path) -> None:
+    """Rejeu accéléré d'une session : décisions, geste affiché, main qui suit le geste."""
+    from a2m.core.sources.csv_replay import CsvReplaySource
+
+    cfg, controller, page, paths = _prediction_setup(tmp_path)
+    assert page.model is not None and page._start_btn.isEnabled()
+    page.reload_model()  # relecture : pas de lignes de votes en double
+    _pump(0.05)
+    visible_bars = [w for w in page.findChildren(QProgressBar) if w.isVisible()]
+    assert len(visible_bars) == len(page.model.classes)
+
+    controller.start(CsvReplaySource(paths[0], replay_speed=4.0, loop=True), "Rejeu CSV")
+    _pump(0.1)
+    assert page.predictor is not None
+    _pump_until(lambda: len(page.history) > 40, timeout=5.0)
+    assert page.current_gesture in page.model.classes
+    assert page._gesture_label.text() not in ("", "—")
+    labels = {p.smoothed for p in page.history}
+    assert len(labels) >= 2  # plusieurs gestes reconnus au fil du rejeu
+    _pump_until(lambda: page.pose != HandPose.uniform(0.0), timeout=3.0)
+    controller.stop()
+    _pump(0.1)
+    assert page.predictor is None and page._start_btn.isEnabled()
+    page.shutdown()
+    page.close()
+
+
+def test_prediction_page_incompatible_source(app: QApplication, tmp_path: Path) -> None:
+    from a2m.core.sources.simulated import SimulatedSource
+
+    _cfg, controller, page, _ = _prediction_setup(tmp_path)
+    controller.start(SimulatedSource(fs=1000, n_channels=2, seed=0), "Simulée")
+    _pump(0.2)
+    assert page.predictor is None
+    assert page._state_pill.text() == "Source incompatible"
+    assert "voies" in page._gesture_sub.text()
+    controller.stop()
+    _pump(0.1)
+    page.shutdown()
+    page.close()
+
+
+def test_prediction_page_without_model(app: QApplication, tmp_path: Path) -> None:
+    _cfg, _controller, page, _ = _prediction_setup(tmp_path, with_model=False)
+    assert page.model is None and page._vote_rows == {}
+    assert all(not w.isVisible() for w in page.findChildren(QProgressBar))
+    assert not page._start_btn.isEnabled()
+    assert page._training_btn.isVisible()
+    page.shutdown()
+    page.close()

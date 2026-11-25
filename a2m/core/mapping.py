@@ -66,6 +66,23 @@ class HandPose:
         return HandPose(tuple(values))
 
 
+def step_pose(current: HandPose, target: HandPose, max_delta: float) -> HandPose:
+    """Avance chaque doigt vers la cible d'au plus `max_delta` (vitesse limitée des moteurs).
+
+    `max_delta` = durée écoulée / durée d'une course complète (0 → 1) ;
+    une valeur ≥ 1 rejoint la cible d'un coup.
+    """
+    if max_delta < 0:
+        raise ValueError("max_delta doit être positif")
+    values = []
+    for c, t in zip(current.flexion, target.flexion, strict=True):
+        if abs(t - c) <= max_delta:
+            values.append(t)  # cible atteinte : valeur exacte, sans erreur d'arrondi
+        else:
+            values.append(c + max_delta if t > c else c - max_delta)
+    return HandPose(tuple(values))
+
+
 def default_poses() -> dict[str, HandPose]:
     """Poses par défaut des gestes du projet."""
     return {

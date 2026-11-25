@@ -68,6 +68,11 @@ class Config:
     svm_c: float = 1.0  # régularisation du SVM linéaire
     models_dir: Path = Path("models")  # relatif au dossier courant
 
+    # Prédiction en direct
+    vote_size: int = 5  # prédictions dans le vote majoritaire (5 × 50 ms = 250 ms)
+    finger_travel_s: float = 0.3  # durée d'une course complète d'un doigt (0 = instantané)
+    prediction_history_s: float = 10.0  # durée de la bande chronologique
+
     # Affichage
     display_window_s: float = 5.0
     ui_refresh_ms: int = 33  # période de rafraîchissement des courbes (~30 fps)

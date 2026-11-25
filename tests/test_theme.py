@@ -95,3 +95,11 @@ def test_colorref() -> None:
     assert colorref(PALETTE.bg) == int(PALETTE.bg[5:7] + PALETTE.bg[3:5] + PALETTE.bg[1:3], 16)
     with pytest.raises(ValueError):
         colorref("rgba(1, 2, 3, 4)")
+
+
+def test_gesture_colors() -> None:
+    gestures = ["main_fermee", "main_ouverte", "pince", "pointer", "repos"]
+    colors = [PALETTE.gesture_color(g, gestures) for g in gestures]
+    assert len(set(colors)) == len(colors)  # chaque geste a sa couleur
+    assert PALETTE.gesture_color("repos", gestures) == PALETTE.border_strong
+    assert PALETTE.danger not in colors
