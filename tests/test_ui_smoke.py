@@ -29,6 +29,14 @@ from a2m.ui.theme.palette import PALETTE  # noqa: E402
 from a2m.ui.widgets.hand_view import HandView  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def simulated_default_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests sans matériel : la source proposée par défaut est la source simulée."""
+    from a2m.ui.widgets import source_picker
+
+    monkeypatch.setattr(source_picker, "DEFAULT_SOURCE", source_picker.SOURCE_SIMULATED)
+
+
 @pytest.fixture(scope="module")
 def app() -> QApplication:
     instance = QApplication.instance() or QApplication([])
@@ -624,6 +632,18 @@ def test_training_page_end_to_end(app: QApplication, tmp_path: Path) -> None:
     assert page.accuracy_card.value_text().endswith("%")
     assert page._confusion_table.rowCount() == 5 and page._folds_table.rowCount() == 3
     assert page._save_btn.isEnabled() and page._train_btn.isEnabled()
+    # Animation : de vraies fenêtres, rejouée puis arrêtée sans erreur de dessin.
+    anim = page.animation
+    assert anim.n_windows == 12 and anim.is_playing
+    _pump(0.4)
+    anim.grab()  # dessin pendant la lecture
+    assert anim.correct >= 10
+    anim.stop()
+    assert not anim.is_playing
+    anim.grab()  # dessin des poids seuls
+    page._replay_btn.click()
+    assert anim.is_playing
+    anim.stop()
 
     saved: list[Path] = []
     page.model_saved.connect(saved.append)
@@ -671,6 +691,9 @@ class AcquisitionControllerStub(QObject):
     stopped = pyqtSignal()
     connected = pyqtSignal()
     stats_updated = pyqtSignal(object)
+    block_ready = pyqtSignal(object)
+    failed = pyqtSignal(str)
+    is_running = False
 
 
 # --------------------------------------------------------------------------
@@ -806,3 +829,44 @@ def test_prediction_page_buttons(app: QApplication, tmp_path: Path) -> None:
     assert page._picker.isEnabled()
     page.shutdown()
     page.close()
+
+
+def test_musclebit_is_default_source(app: QApplication) -> None:
+    """Hors tests, la source proposée à l'ouverture est le MuscleBIT."""
+    from a2m.ui.widgets import source_picker
+
+    source_picker.DEFAULT_SOURCE = source_picker.SOURCE_MUSCLE_BIT  # rétabli par monkeypatch
+    picker = source_picker.SourcePicker(Config())
+    assert picker.label() == "MuscleBIT"
+
+
+def test_custom_gesture_from_mapping_to_record(app: QApplication, tmp_path: Path) -> None:
+    """Geste créé dans Mapping doigts → enregistré → proposé dans le protocole."""
+    from dataclasses import replace
+
+    from a2m.core.mapping import load_mapping
+
+    cfg = replace(Config(), mapping_path=tmp_path / "mapping.json")
+    mapping = MappingPage(cfg, PALETTE)
+    assert not mapping._delete_btn.isEnabled()  # repos : geste intégré, non supprimable
+    label = mapping.add_gesture("Pouce levé")
+    assert label == "pouce_levé" and mapping.current_gesture == label
+    assert mapping._table.rowCount() == 6 and mapping._delete_btn.isEnabled()
+    with pytest.raises(ValueError, match="existe déjà"):
+        mapping.add_gesture("pouce LEVÉ")
+    pose = HandPose((0.0, 1.0, 1.0, 1.0, 1.0))
+    mapping.set_current_pose(pose)
+    assert mapping.is_dirty and mapping.save()
+    assert load_mapping(cfg.mapping_path).pose_for(label) == pose
+
+    record = RecordPage(cfg, AcquisitionControllerStub(), PALETTE)  # type: ignore[arg-type]
+    assert label in record._gesture_checks
+    assert record._gesture_checks[label].text() == "Pouce levé"
+    assert label in record.settings_from_form().gestures
+
+    mapping.remove_current()
+    assert label not in mapping.labels and mapping.save()
+    record.refresh_gestures()
+    assert label not in record._gesture_checks
+    reloaded = MappingPage(cfg, PALETTE)
+    assert label not in reloaded.labels

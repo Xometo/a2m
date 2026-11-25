@@ -7,7 +7,9 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSlider,
     QStackedWidget,
@@ -20,7 +22,15 @@ from PyQt6.QtWidgets import (
 )
 
 from a2m.core.config import Config
-from a2m.core.mapping import FINGERS, GestureMapping, HandPose, load_mapping, save_mapping
+from a2m.core.mapping import (
+    FINGERS,
+    GestureMapping,
+    HandPose,
+    gesture_list,
+    load_mapping,
+    make_label,
+    save_mapping,
+)
 from a2m.ui.formatting import fmt_float
 from a2m.ui.gestures import gesture_name
 from a2m.ui.hand_asset import LoadedHand, load_hand_model
@@ -96,6 +106,17 @@ class MappingPage(Page):
     def _build_actions(self) -> None:
         self._status = StatusPill()
         self.actions.addWidget(self._status)
+        self._new_btn = QPushButton("Nouveau geste")
+        self._new_btn.setToolTip(
+            "Créer un geste, régler ses doigts, l'enregistrer : il apparaît ensuite "
+            "dans le protocole de la page Enregistrement."
+        )
+        self._new_btn.clicked.connect(self.prompt_new_gesture)
+        self.actions.addWidget(self._new_btn)
+        self._delete_btn = QPushButton("Supprimer le geste")
+        self._delete_btn.setObjectName("Danger")
+        self._delete_btn.clicked.connect(self.remove_current)
+        self.actions.addWidget(self._delete_btn)
         self._defaults_btn = QPushButton("Tout rétablir")
         self._defaults_btn.setToolTip("Valeurs par défaut pour tous les gestes")
         self._defaults_btn.clicked.connect(self.reset_all)
@@ -148,9 +169,8 @@ class MappingPage(Page):
 
     def _build_table_card(self) -> Card:
         card = Card("Gestes")
-        table = QTableWidget(len(self._labels), len(FINGERS))
+        table = QTableWidget(0, len(FINGERS))
         table.setHorizontalHeaderLabels([FINGER_NAMES[f] for f in FINGERS])
-        table.setVerticalHeaderLabels([gesture_name(label) for label in self._labels])
         table.setItemDelegate(_FlexionDelegate(table))
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -167,16 +187,10 @@ class MappingPage(Page):
         table.horizontalHeader().setHighlightSections(False)
         table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        header_h = table.horizontalHeader().sizeHint().height()
-        table.setFixedHeight(header_h + 34 * len(self._labels) + 2 * table.frameWidth())
-        for r in range(len(self._labels)):
-            for c in range(len(FINGERS)):
-                item = QTableWidgetItem()
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                table.setItem(r, c, item)
         table.itemChanged.connect(self._on_item_changed)
         table.currentCellChanged.connect(self._on_current_cell_changed)
         self._table = table
+        self._rebuild_table()
         card.body.addWidget(table)
         hint = QLabel("0 = doigt tendu, 1 = doigt fléchi. Double-clic pour saisir une valeur.")
         hint.setObjectName("Muted")
@@ -279,6 +293,75 @@ class MappingPage(Page):
         self._hand_hint.setVisible(True)
         self._hand.set_pose(self._mapping.pose_for(self._current))
 
+    @property
+    def labels(self) -> list[str]:
+        """Gestes affichés : repos, gestes de la configuration, gestes créés."""
+        return list(self._labels)
+
+    def is_custom(self, label: str) -> bool:
+        """Vrai pour un geste créé dans cette page (supprimable)."""
+        return label != self._cfg.rest_label and label not in self._cfg.gestures
+
+    def add_gesture(self, name: str) -> str:
+        """Crée un geste (main ouverte au départ) et le sélectionne ; renvoie son étiquette.
+
+        Lève ValueError si le nom est vide ou si le geste existe déjà. Le geste
+        n'est proposé à l'enregistrement qu'une fois le mapping enregistré.
+        """
+        label = make_label(name)
+        if label in self._labels:
+            raise ValueError(f"Le geste « {gesture_name(label)} » existe déjà.")
+        self._mapping.set_pose(label, HandPose.uniform(0.0))
+        self._labels.append(label)
+        self._rebuild_table()
+        self._refresh_all()
+        self.select_gesture(label)
+        return label
+
+    def prompt_new_gesture(self) -> None:
+        """Demande le nom du nouveau geste."""
+        name, ok = QInputDialog.getText(self, "Nouveau geste", "Nom du geste (ex. Pouce levé) :")
+        if not ok:
+            return
+        try:
+            self.add_gesture(name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Nouveau geste", str(exc))
+
+    def remove_current(self) -> None:
+        """Retire le geste sélectionné s'il a été créé ici (à enregistrer ensuite).
+
+        Les sessions déjà enregistrées avec ce geste ne sont pas modifiées.
+        """
+        label = self._current
+        if not self.is_custom(label):
+            return
+        self._mapping.remove(label)
+        index = self._labels.index(label)
+        self._labels.remove(label)
+        self._current = self._labels[max(0, index - 1)]
+        self._rebuild_table()
+        self._refresh_all()
+        self.select_gesture(self._current)
+
+    def _rebuild_table(self) -> None:
+        """Une ligne par geste de `_labels`."""
+        table = self._table
+        self._updating = True
+        try:
+            table.setRowCount(len(self._labels))
+            table.setVerticalHeaderLabels([gesture_name(label) for label in self._labels])
+            for r in range(len(self._labels)):
+                for c in range(len(FINGERS)):
+                    if table.item(r, c) is None:
+                        item = QTableWidgetItem()
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                        table.setItem(r, c, item)
+        finally:
+            self._updating = False
+        header_h = table.horizontalHeader().sizeHint().height()
+        table.setFixedHeight(header_h + 34 * len(self._labels) + 2 * table.frameWidth())
+
     def select_gesture(self, label: str) -> None:
         """Sélectionne un geste (tableau, curseurs et aperçu suivent)."""
         self._table.selectRow(self._labels.index(label))
@@ -302,13 +385,18 @@ class MappingPage(Page):
     def reload(self) -> None:
         """Relit le fichier (abandonne les modifications non enregistrées)."""
         path = self._cfg.mapping_path
+        builtin = list(dict.fromkeys([self._cfg.rest_label, *self._cfg.gestures]))
         error = None
         try:
-            mapping = load_mapping(path, self._labels)
+            mapping = load_mapping(path, builtin)
         except (OSError, ValueError) as exc:
-            mapping = GestureMapping().ensure(self._labels)
+            mapping = GestureMapping().ensure(builtin)
             error = f"{path.name} invalide : {exc}"
         self._mapping = mapping
+        self._labels = [self._cfg.rest_label, *gesture_list(self._cfg.gestures, mapping)]
+        if self._current not in self._labels:
+            self._current = self._labels[0]
+        self._rebuild_table()
         self._saved = mapping.copy() if error is None else GestureMapping({})
         self._refresh_all()
         if error is not None:
@@ -343,6 +431,7 @@ class MappingPage(Page):
 
     def _show_gesture(self, label: str) -> None:
         self._current = label
+        self._delete_btn.setEnabled(self.is_custom(label))
         self._sliders_title.setText(f"Doigts · {gesture_name(label)}")
         self._refresh_sliders()
         self._show_pose(self._mapping.pose_for(label))

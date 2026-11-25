@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QPainter
 from PyQt6.QtWidgets import (
@@ -31,6 +32,7 @@ from a2m.ui.theme.palette import Palette
 from a2m.ui.training_worker import TrainingOutcome, TrainingWorker
 from a2m.ui.widgets.accuracy_plot import AccuracyPlot
 from a2m.ui.widgets.card import Card, StatCard
+from a2m.ui.widgets.model_animation import ModelAnimation
 from a2m.ui.widgets.segmented import Segmented
 from a2m.ui.widgets.status_pill import StatusPill
 
@@ -123,6 +125,7 @@ class TrainingPage(Page):
         body.setSpacing(16)
         body.addWidget(self._build_sessions_card())
         body.addLayout(self._build_stats())
+        body.addWidget(self._build_animation_card())
         body.addLayout(self._build_results())
         body.addWidget(self._build_history_card())
         body.addStretch()
@@ -175,6 +178,25 @@ class TrainingPage(Page):
         for card in (self.accuracy_card, self.balanced_card, self.worst_card, self.windows_card):
             row.addWidget(card, stretch=1)
         return row
+
+    def _build_animation_card(self) -> Card:
+        card = Card("Le modèle en action")
+        self._replay_btn = QPushButton("Rejouer")
+        self._replay_btn.setEnabled(False)
+        self._replay_btn.clicked.connect(lambda: self.animation.play())
+        card.header.addWidget(self._replay_btn)
+        text = QLabel(
+            "LDA et SVM linéaire calculent, pour chaque geste, une somme pondérée des 16 "
+            "features ; le score le plus haut l'emporte. C'est un réseau de neurones à une "
+            "seule couche, sans couche cachée : c'est ce qui le rend si simple à porter sur "
+            "l'ESP32. Ci-dessous, de vraies fenêtres de vos sessions traversent le modèle."
+        )
+        text.setObjectName("Muted")
+        text.setWordWrap(True)
+        card.body.addWidget(text)
+        self.animation = ModelAnimation(self._palette)
+        card.body.addWidget(self.animation)
+        return card
 
     def _build_results(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -372,6 +394,12 @@ class TrainingPage(Page):
             f"{len(outcome.sessions)} session{'s' if len(outcome.sessions) > 1 else ''}."
         )
         self._show_outcome(outcome)
+        X = np.vstack([s.X for s in outcome.sessions])
+        y = np.concatenate([s.y for s in outcome.sessions])
+        self.animation.set_data(outcome.model, X, y)
+        self._replay_btn.setEnabled(True)
+        if self.isVisible():
+            self.animation.play()
 
     def _on_failed(self, message: str) -> None:
         self._progress_text.setText(f"Échec : {message}")
@@ -530,6 +558,7 @@ class TrainingPage(Page):
         """Couleurs de la courbe et de la matrice de confusion."""
         self._palette = palette
         self._history_plot.apply_palette(palette)
+        self.animation.apply_palette(palette)
         if self._outcome is not None:
             self._fill_confusion(self._outcome.loso)
 
