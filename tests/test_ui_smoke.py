@@ -491,7 +491,7 @@ def test_mapping_hand_loads_in_background(app: QApplication, tmp_path: Path) -> 
 
 
 def test_dashboard_coverage(sessions_window: MainWindow, tmp_path: Path) -> None:
-    """La carte de couverture suit les sessions enregistrées et l'objectif d'entraînement."""
+    """La carte suit les sessions enregistrées et l'objectif d'entraînement."""
     from a2m.ui.pages.dashboard import DashboardPage
     from tests.test_sessions import _record
 
@@ -499,7 +499,10 @@ def test_dashboard_coverage(sessions_window: MainWindow, tmp_path: Path) -> None
     assert isinstance(page, DashboardPage)
     sessions_window.show_page("dashboard")
     assert page._coverage_pill.text() == "Aucune session"
-    assert not page._coverage_table.isVisible()
+    rows = page.gesture_list.rows
+    assert [r.gesture for r in rows] == list(Config().gestures)
+    assert all(r.recall is None and r.level == "neutral" for r in rows)
+    assert "au moins 2 sessions" in page._coverage_note.text()
     page._coverage_btn.click()
     assert sessions_window.current_page_key() == "record"
 
@@ -509,21 +512,18 @@ def test_dashboard_coverage(sessions_window: MainWindow, tmp_path: Path) -> None
     cov = page.coverage
     assert cov is not None and len(cov.sessions) == 2
     assert page._coverage_pill.text() == "À compléter"
-    assert "encore 1 session" in page._coverage_text.text()
-    table = page._coverage_table
-    assert table.columnCount() == 4  # 2 sessions + total + estimation
-    row = list(cov.gestures).index("main_fermee")
-    assert table.item(row, 2).text() == "4"  # 2 répétitions × 2 sessions
-    absent = list(cov.gestures).index("pointer")
-    assert table.item(absent, 0).text() == "—"
+    assert "encore 1 session" in page._coverage_pill.toolTip()
+    volumes = {r.gesture: r.volume for r in page.gesture_list.rows}
+    assert volumes["main_fermee"] == "4 rép. · 2 sessions"  # 2 répétitions × 2 sessions
+    assert volumes["pointer"] == "0 rép. · 0 session"
+    page.shutdown()  # estimation en arrière-plan (sans modèle) terminée
+    _pump(0.05)
+    assert not page.is_estimating and not page._estimate_spinner.isVisible()
     page._coverage_btn.click()
     assert sessions_window.current_page_key() == "sessions"
-    assert table.item(row, 3).text() == "—"  # pas encore de modèle
-    assert "premier modèle" in page._coverage_note.text()
 
 
-def test_dashboard_gesture_estimates(app: QApplication, tmp_path: Path) -> None:
-    """La colonne « Estimation » reprend le rappel LOSO de chaque geste du modèle actif."""
+def _dashboard_with_model(tmp_path: Path, with_confusion: bool):  # type: ignore[no-untyped-def]
     from dataclasses import replace
 
     from a2m.core.ml import load_sessions, loso, save_model, train_model
@@ -534,34 +534,64 @@ def test_dashboard_gesture_estimates(app: QApplication, tmp_path: Path) -> None:
     cfg = replace(Config(), sessions_dir=tmp_path / "sessions", models_dir=tmp_path / "models")
     paths = [write_session(cfg.sessions_dir, f"2026112{i}_100000", seed=i) for i in range(3)]
     sessions = load_sessions(paths, cfg)
-    model = train_model(sessions, "lda", cfg, loso(sessions, "lda", cfg))
-    # Confusion choisie : « pince » souvent prise pour « pointer ».
-    classes = model.classes
-    confusion = np.diag([50] * len(classes))
-    i, j = classes.index("pince"), classes.index("pointer")
-    confusion[i, i], confusion[i, j] = 30, 20
-    confusion[j, j], confusion[j, i] = 41, 9
-    model = replace(model, loso_classes=classes, loso_confusion=confusion.tolist())
+    if with_confusion:
+        model = train_model(sessions, "lda", cfg, loso(sessions, "lda", cfg))
+        # Confusion choisie : « pince » souvent prise pour « pointer ».
+        classes = model.classes
+        confusion = np.diag([50] * len(classes))
+        i, j = classes.index("pince"), classes.index("pointer")
+        confusion[i, i], confusion[i, j] = 30, 20
+        confusion[j, j], confusion[j, i] = 41, 9
+        model = replace(model, loso_classes=classes, loso_confusion=confusion.tolist())
+    else:
+        model = train_model(sessions, "lda", cfg)  # modèle d'avant l'estimation par geste
     save_model(model, cfg.models_dir)
-
     page = DashboardPage(cfg, AcquisitionController(cfg), PALETTE)
+    return cfg, page
+
+
+def test_dashboard_gesture_estimates(app: QApplication, tmp_path: Path) -> None:
+    """Chaque geste affiche le rappel LOSO du modèle actif, son verdict et sa confusion."""
+    from tests.test_ml import write_session
+
+    cfg, page = _dashboard_with_model(tmp_path, with_confusion=True)
     page.refresh_coverage()
-    gestures = list(page.coverage.gestures)
-    table = page._coverage_table
-    col = table.columnCount() - 1
-    assert table.horizontalHeaderItem(col).text() == "Estimation"
-    cell = table.item(gestures.index("pince"), col)
-    assert cell.text() == "60 % · fragile"
-    assert "Pointer" in cell.toolTip() and "40 %" in cell.toolTip()
-    assert cell.foreground().color().name().lower() == PALETTE.danger.lower()
-    assert table.item(gestures.index("pointer"), col).text() == "82 % · moyen"
-    assert table.item(gestures.index("main_fermee"), col).text() == "100 % · fiable"
-    assert "validation par session" in page._coverage_note.text()
+    assert not page.is_estimating  # confusion lue dans le modèle : rien à calculer
+    rows = {r.gesture: r for r in page.gesture_list.rows}
+    assert set(rows) == {*cfg.gestures, "repos"}
+    pince = rows["pince"]
+    assert pince.recall == pytest.approx(0.6) and pince.level == "error"
+    assert pince.detail == "Souvent pris pour Pointer · 40 %"
+    assert rows["pointer"].level == "warn"
+    assert rows["main_fermee"].level == "ok"
+    assert rows["main_fermee"].detail == "Aucune confusion notable"
+    assert rows["repos"].volume == "entre les gestes"
+    widget = page.gesture_list.row_widget("pince")
+    assert widget.percent_label.text() == "60 %"
+    assert widget.pill.text() == "Fragile"
+    assert widget.bar.value == pytest.approx(0.6)
+    assert "Mesurée sur 3 sessions" in page._coverage_note.text()
 
     # Session plus récente que le modèle : signalée dans la note.
     write_session(cfg.sessions_dir, "20261130_100000", seed=9)
     page.refresh_coverage()
-    assert "1 session plus récente pas encore prise en compte" in page._coverage_note.text()
+    assert "1 session plus récente à intégrer" in page._coverage_note.text()
+
+
+def test_dashboard_estimates_in_background(app: QApplication, tmp_path: Path) -> None:
+    """Modèle sans confusion enregistrée : validation en arrière-plan, puis mise en cache."""
+    _cfg, page = _dashboard_with_model(tmp_path, with_confusion=False)
+    page.refresh_coverage()
+    assert page.is_estimating
+    assert all(r.detail == "Estimation en cours…" for r in page.gesture_list.rows)
+    _pump_until(lambda: not page.is_estimating and page.estimates, timeout=30.0)
+    _pump(0.05)
+    assert set(page.estimates) == {"main_fermee", "main_ouverte", "pince", "pointer", "repos"}
+    assert all(r.recall is not None for r in page.gesture_list.rows)
+    assert "Validation sur les 3 sessions du modèle actif" in page._coverage_note.text()
+    page.refresh_coverage()  # même modèle, mêmes sessions : résultat repris du cache
+    assert not page.is_estimating and page.estimates
+    page.shutdown()
 
 
 # ----------------------------------------------------------------------

@@ -446,8 +446,15 @@ def gesture_estimates(model: LinearModel) -> dict[str, GestureEstimate]:
     """Estimation par geste tirée de la confusion LOSO du modèle ({} si elle manque)."""
     if not model.loso_classes or model.loso_confusion is None:
         return {}
-    classes = list(model.loso_classes)
-    confusion = np.asarray(model.loso_confusion, dtype=np.int64)
+    return estimates_from_confusion(model.loso_classes, model.loso_confusion)
+
+
+def estimates_from_confusion(
+    classes: Sequence[str], confusion: npt.ArrayLike
+) -> dict[str, GestureEstimate]:
+    """Estimation par geste d'une matrice de confusion LOSO [vraie, prédite]."""
+    classes = list(classes)
+    confusion = np.asarray(confusion, dtype=np.int64)
     if confusion.shape != (len(classes), len(classes)):
         return {}
     out: dict[str, GestureEstimate] = {}
