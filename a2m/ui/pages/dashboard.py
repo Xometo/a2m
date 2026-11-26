@@ -1,22 +1,30 @@
 """Page « Tableau de bord » : état de l'acquisition et blocs de suivi."""
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor
+from datetime import datetime
+from pathlib import Path
+
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
     QGridLayout,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
     QWidget,
 )
 
 from a2m.core.config import Config
 from a2m.core.coverage import Coverage, compute_coverage
-from a2m.core.ml import CLASSIFIERS, read_history
+from a2m.core.ml import (
+    CLASSIFIERS,
+    GestureEstimate,
+    LinearModel,
+    active_model_path,
+    estimates_from_confusion,
+    gesture_estimates,
+    load_sessions,
+    loso,
+    read_history,
+)
 from a2m.core.sessions import list_sessions
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
 from a2m.ui.formatting import fmt_day_time, fmt_duration, fmt_float, fmt_hz, fmt_int
@@ -25,9 +33,60 @@ from a2m.ui.pages.base import Page
 from a2m.ui.theme.palette import PALETTE, Palette
 from a2m.ui.widgets.accuracy_plot import AccuracyPlot
 from a2m.ui.widgets.card import Card, StatCard
+from a2m.ui.widgets.gesture_accuracy import GestureAccuracyList, GestureRow
+from a2m.ui.widgets.spinner import Spinner
 from a2m.ui.widgets.status_pill import StatusPill
 
-MAX_COVERAGE_SESSIONS = 5  # colonnes de sessions affichées (les plus récentes)
+CONFUSION_MIN_SHARE = 0.05  # confusion signalée à partir de 5 % des fenêtres
+
+
+def _date(model: LinearModel) -> datetime | None:
+    try:
+        return datetime.fromisoformat(model.trained_at)
+    except ValueError:
+        return None
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'s' if n > 1 else ''}"
+
+
+def estimate_level(recall: float, cfg: Config) -> str:
+    """« ok », « warn » ou « error » selon les seuils de la configuration."""
+    if recall >= cfg.gesture_reliable:
+        return "ok"
+    return "warn" if recall >= cfg.gesture_fragile else "error"
+
+
+def confusion_text(est: GestureEstimate) -> str:
+    """Confusion principale d'un geste, en clair."""
+    if est.confused_with is None or est.confused_share < CONFUSION_MIN_SHARE:
+        return "Aucune confusion notable"
+    share = 100 * est.confused_share
+    return f"Souvent pris pour {gesture_name(est.confused_with)} · {share:.0f} %"
+
+
+class EstimateWorker(QThread):
+    """Validation par session en arrière-plan, pour estimer chaque geste sans modèle à jour."""
+
+    done = pyqtSignal(object, object, object)  # clé, classes, confusion
+    failed = pyqtSignal(object, str)  # clé, message
+
+    def __init__(self, key: tuple, paths: list[Path], kind: str, config: Config) -> None:
+        super().__init__()
+        self.key = key
+        self._paths = paths
+        self._kind = kind
+        self._cfg = config
+
+    def run(self) -> None:
+        """Lit les sessions puis lance la validation ; toute erreur passe par `failed`."""
+        try:
+            result = loso(load_sessions(self._paths, self._cfg), self._kind, self._cfg)
+        except Exception as exc:  # message affiché tel quel
+            self.failed.emit(self.key, str(exc))
+            return
+        self.done.emit(self.key, result.classes, result.confusion)
 
 
 def coverage_needs(cov: Coverage) -> str:
@@ -65,6 +124,11 @@ class DashboardPage(Page):
         self._cfg = config
         self._palette = palette
         self._coverage: Coverage | None = None
+        self._estimates: dict[str, GestureEstimate] = {}
+        self._pending = False  # estimation en cours en arrière-plan
+        self._note = ""
+        self._worker: EstimateWorker | None = None
+        self._cache: dict[tuple, tuple[list[str], object]] = {}  # clé → (classes, confusion)
 
         live_btn = QPushButton("Ouvrir le signal live")
         live_btn.clicked.connect(lambda: self.navigate_requested.emit("live"))
@@ -122,41 +186,33 @@ class DashboardPage(Page):
         self.content.addLayout(row)
 
     def _build_coverage_card(self) -> Card:
-        card = Card("Couverture des gestes")
+        card = Card("Précision attendue par geste")
         self._coverage_pill = StatusPill()
         card.header.addWidget(self._coverage_pill)
-        self._coverage_text = QLabel()
-        self._coverage_text.setObjectName("Muted")
-        self._coverage_text.setWordWrap(True)
-        card.body.addWidget(self._coverage_text)
+        self._coverage_btn = QPushButton("Voir les sessions")
+        self._coverage_btn.clicked.connect(self._on_coverage_action)
+        card.header.addWidget(self._coverage_btn)
 
-        table = QTableWidget(0, 0)
-        table.verticalHeader().setDefaultSectionSize(32)
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        table.setShowGrid(False)
-        table.horizontalHeader().setHighlightSections(False)
-        table.verticalHeader().setHighlightSections(False)
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._coverage_table = table
-        card.body.addWidget(table)
+        self.gesture_list = GestureAccuracyList(
+            self._palette, (self._cfg.gesture_fragile, self._cfg.gesture_reliable)
+        )
+        card.body.addWidget(self.gesture_list)
+        card.body.addStretch()
 
         footer = QHBoxLayout()
+        footer.setSpacing(8)
+        self._estimate_spinner = Spinner(self._palette, size=16)
+        self._estimate_spinner.setVisible(False)
+        footer.addWidget(self._estimate_spinner)
         self._coverage_note = QLabel()
         self._coverage_note.setObjectName("Muted")
-        footer.addWidget(self._coverage_note)
-        footer.addStretch()
-        self._coverage_btn = QPushButton()
-        self._coverage_btn.clicked.connect(self._on_coverage_action)
-        footer.addWidget(self._coverage_btn)
+        self._coverage_note.setWordWrap(True)
+        footer.addWidget(self._coverage_note, stretch=1)
         card.body.addLayout(footer)
         return card
 
     # ------------------------------------------------------------------
-    # Couverture des gestes
+    # Précision attendue par geste
     # ------------------------------------------------------------------
 
     @property
@@ -164,73 +220,168 @@ class DashboardPage(Page):
         """Dernière couverture calculée."""
         return self._coverage
 
+    @property
+    def estimates(self) -> dict[str, GestureEstimate]:
+        """Estimation affichée pour chaque geste ({} si aucune)."""
+        return self._estimates
+
+    @property
+    def is_estimating(self) -> bool:
+        """Une validation est en cours en arrière-plan."""
+        return self._worker is not None and self._worker.isRunning()
+
     def refresh_coverage(self) -> None:
-        """Relit les sessions et met à jour la carte de couverture."""
+        """Relit sessions et modèle actif, puis met à jour les lignes des gestes."""
         cfg = self._cfg
-        sessions = list_sessions(cfg.sessions_dir)
         cov = compute_coverage(
-            sessions, cfg.gestures, cfg.min_sessions_for_training, cfg.min_session_days
+            list_sessions(cfg.sessions_dir),
+            cfg.gestures,
+            cfg.min_sessions_for_training,
+            cfg.min_session_days,
         )
         self._coverage = cov
-        n, days = len(cov.sessions), len(cov.days)
-        goal = f"objectif : {cov.min_sessions} sessions sur {cov.min_days} jours"
+        self._update_pill(cov)
+        self._coverage_btn.setText("Voir les sessions" if cov.sessions else "Nouvelle session")
+        self._update_estimates(cov)
+        self._show_rows(cov)
+
+    def _update_pill(self, cov: Coverage) -> None:
+        n = len(cov.sessions)
         if n == 0:
             self._coverage_pill.set_state("Aucune session", "neutral")
-            self._coverage_text.setText(f"Aucune session enregistrée · {goal}.")
         elif cov.ready:
-            self._coverage_pill.set_state("Prêt pour l'entraînement", "ok")
-            self._coverage_text.setText(
-                f"{n} sessions sur {days} jours · chaque geste dans au moins "
-                f"{cov.min_sessions} sessions."
-            )
+            self._coverage_pill.set_state("Couverture complète", "ok")
         else:
             self._coverage_pill.set_state("À compléter", "warn")
-            done = f"{n} session{'s' if n > 1 else ''} sur {days} jour{'s' if days > 1 else ''}"
-            self._coverage_text.setText(f"{done} · {coverage_needs(cov)} ({goal}).")
-        self._fill_coverage_table(cov)
-        self._coverage_btn.setText("Voir les sessions" if n else "Nouvelle session")
-        shown = min(n, MAX_COVERAGE_SESSIONS)
-        self._coverage_note.setText(
-            f"{shown} sessions les plus récentes sur {n}" if n > shown else ""
+        status = f"{_plural(n, 'session')} sur {_plural(len(cov.days), 'jour')}"
+        if n and not cov.ready:
+            status += f" : {coverage_needs(cov)}"
+        self._coverage_pill.setToolTip(
+            f"{status}.\nObjectif : {cov.min_sessions} sessions sur {cov.min_days} jours, "
+            "chaque geste dans chacune."
         )
 
-    def _fill_coverage_table(self, cov: Coverage) -> None:
-        table = self._coverage_table
-        sessions = cov.sessions[:MAX_COVERAGE_SESSIONS]
-        table.setVisible(bool(cov.sessions))
-        table.setRowCount(len(cov.gestures))
-        table.setColumnCount(len(sessions) + 1)
-        headers = [fmt_day_time(s.created_at) for s in sessions] + ["Total"]
-        table.setHorizontalHeaderLabels(headers)
-        table.setVerticalHeaderLabels([gesture_name(g) for g in cov.gestures])
-        faint = QColor(self._palette.text_faint)
-        for r, gesture in enumerate(cov.gestures):
-            values = list(cov.counts[r][: len(sessions)]) + [cov.totals[r]]
-            for c, value in enumerate(values):
-                item = QTableWidgetItem(str(value) if value else "—")
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                if not value:
-                    item.setForeground(faint)
-                if c == len(values) - 1:
-                    font = item.font()
-                    font.setBold(True)
-                    item.setFont(font)
-                table.setItem(r, c, item)
-            missing = cov.sessions_with(gesture) < cov.min_sessions
-            header = QTableWidgetItem(gesture_name(gesture))
-            if missing:
-                header.setToolTip(
-                    f"Présent dans {cov.sessions_with(gesture)} session(s) sur "
-                    f"{cov.min_sessions} demandées"
+    def _load_model(self) -> LinearModel | None:
+        path = active_model_path(self._cfg.models_dir)
+        if path is None:
+            return None
+        try:
+            return LinearModel.load(path)
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+    def _update_estimates(self, cov: Coverage) -> None:
+        """Estimation du modèle actif, sinon validation en arrière-plan sur les sessions."""
+        model = self._load_model()
+        self._estimates, self._pending = {}, False
+        later = ""
+        if model is not None:
+            known = set(model.sessions)
+            new = sum(1 for s in cov.sessions if s.session_id not in known)
+            if new:
+                later = (
+                    f" · {_plural(new, 'session')} plus récente{'s' if new > 1 else ''} "
+                    f"à intégrer en réentraînant"
                 )
-            table.setVerticalHeaderItem(r, header)
-        header_h = table.horizontalHeader().sizeHint().height()
-        table.setFixedHeight(header_h + 32 * len(cov.gestures) + 2 * table.frameWidth())
+
+        if model is not None and model.loso_confusion is not None:
+            self._estimates = gesture_estimates(model)
+            kind = CLASSIFIERS.get(model.classifier, model.classifier)
+            self._note = (
+                f"Mesurée sur {_plural(len(model.sessions), 'session')} jamais vues par le "
+                f"modèle ({kind} du {fmt_day_time(_date(model))}){later}"
+            )
+            return
+
+        if model is not None:
+            folder = Path(self._cfg.sessions_dir)
+            paths = [folder / f"{sid}.csv" for sid in model.sessions]
+            paths = [p for p in paths if p.exists()]
+            kind = model.classifier
+            scope = "sessions du modèle actif"
+        else:
+            paths = [Path(s.csv_path) for s in cov.sessions]
+            kind = self._cfg.classifier
+            scope = "sessions enregistrées"
+        if len(paths) < 2:
+            self._note = "Il faut au moins 2 sessions pour estimer la précision de chaque geste."
+            return
+        key = (tuple(sorted(str(p) for p in paths)), kind)
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._estimates = estimates_from_confusion(*cached)
+            self._note = (
+                f"Validation sur les {len(paths)} {scope}, chacune testée sans avoir "
+                f"servi à l'entraînement{later}"
+            )
+            return
+        self._pending = True
+        self._note = f"Estimation en cours sur les {len(paths)} {scope}…"
+        if self._worker is None or self._worker.key != key:
+            self._start_worker(key, paths, kind)
+
+    def _start_worker(self, key: tuple, paths: list[Path], kind: str) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.wait()
+        worker = EstimateWorker(key, paths, kind, self._cfg)
+        worker.done.connect(self._on_estimate_done)
+        worker.failed.connect(self._on_estimate_failed)
+        self._worker = worker
+        worker.start()
+
+    def _on_estimate_done(self, key: tuple, classes: object, confusion: object) -> None:
+        self._cache[key] = (list(classes), confusion)  # type: ignore[call-overload]
+        if self._coverage is not None:
+            self._update_estimates(self._coverage)
+            self._show_rows(self._coverage)
+
+    def _on_estimate_failed(self, key: tuple, message: str) -> None:
+        self._pending = False
+        self._note = f"Estimation impossible : {message}"
+        if self._coverage is not None:
+            self._show_rows(self._coverage)
+
+    def _show_rows(self, cov: Coverage) -> None:
+        rest = self._cfg.rest_label
+        gestures = [g for g in cov.gestures if g != rest]
+        gestures += [g for g in self._estimates if g not in gestures and g != rest]
+        if rest in self._estimates:
+            gestures.append(rest)  # le repos en dernier
+        rows = []
+        for gesture in gestures:
+            name = gesture_name(gesture)
+            if gesture != rest and gesture in cov.gestures:
+                reps = cov.totals[cov.gestures.index(gesture)]
+                volume = f"{reps} rép. · {_plural(cov.sessions_with(gesture), 'session')}"
+            else:
+                volume = "entre les gestes"
+            est = self._estimates.get(gesture)
+            if est is not None:
+                level = estimate_level(est.recall, self._cfg)
+                rows.append(
+                    GestureRow(gesture, name, est.recall, level, confusion_text(est), volume)
+                )
+                continue
+            if self._pending:
+                reason = "Estimation en cours…"
+            elif self._estimates:
+                reason = "Absent du modèle : entraînez avec ses sessions"
+            else:
+                reason = "Pas encore estimé"
+            rows.append(GestureRow(gesture, name, None, "neutral", reason, volume))
+        self.gesture_list.set_rows(rows)
+        self._coverage_note.setText(self._note)
+        self._estimate_spinner.setVisible(self._pending)
 
     def _on_coverage_action(self) -> None:
         self.navigate_requested.emit(
             "sessions" if self._coverage and self._coverage.sessions else "record"
         )
+
+    def shutdown(self) -> None:
+        """Attend la fin d'une estimation en cours (avant fermeture)."""
+        if self._worker is not None:
+            self._worker.wait()
 
     def refresh_models(self) -> None:
         """Relit l'historique des modèles : modèle actif et courbe de précision."""

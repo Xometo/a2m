@@ -19,6 +19,7 @@ from a2m.core.ml import (
     LinearModel,
     TrainingError,
     active_model_path,
+    gesture_estimates,
     load_sessions,
     loso,
     make_classifier,
@@ -279,3 +280,53 @@ def test_loso_reports_fold_weights(tmp_path: Path, cfg: Config) -> None:
     )
     assert [s[0] for s in seen] == [0, 1, 2]
     assert all(s[1] == (len(result.classes), 16) and s[2] == result.classes for s in seen)
+
+
+# --------------------------------------------------------------------------
+# Estimation par geste
+# --------------------------------------------------------------------------
+
+
+def test_model_keeps_loso_confusion(
+    three_sessions: list[Path], cfg: Config, tmp_path: Path
+) -> None:
+    sessions = load_sessions(three_sessions, cfg)
+    result = loso(sessions, "lda", cfg)
+    model = train_model(sessions, "lda", cfg, result)
+    assert model.loso_classes == result.classes
+    assert np.array_equal(model.loso_confusion, result.confusion)
+    reloaded = LinearModel.load(model.save(tmp_path / "m"))
+    assert reloaded.loso_confusion == model.loso_confusion
+    estimates = gesture_estimates(reloaded)
+    assert set(estimates) == set(result.classes)
+    for i, gesture in enumerate(result.classes):
+        row = result.confusion[i]
+        assert estimates[gesture].recall == pytest.approx(row[i] / row.sum())
+        assert estimates[gesture].n_windows == row.sum()
+
+
+def test_gesture_estimates_confusion(three_sessions: list[Path], cfg: Config) -> None:
+    model = train_model(load_sessions(three_sessions[:1], cfg), "lda", cfg)
+    assert model.loso_confusion is None and gesture_estimates(model) == {}
+    model = replace(
+        model,
+        loso_classes=["a", "b", "c"],
+        loso_confusion=[[8, 2, 0], [0, 10, 0], [0, 0, 0]],
+    )
+    est = gesture_estimates(model)
+    assert set(est) == {"a", "b"}  # « c » jamais testé
+    assert est["a"].recall == pytest.approx(0.8)
+    assert est["a"].confused_with == "b" and est["a"].confused_share == pytest.approx(0.2)
+    assert est["b"].recall == 1.0 and est["b"].confused_with is None
+    assert gesture_estimates(replace(model, loso_confusion=[[1, 0]])) == {}  # forme invalide
+
+
+def test_old_model_file_without_confusion(
+    three_sessions: list[Path], cfg: Config, tmp_path: Path
+) -> None:
+    model = train_model(load_sessions(three_sessions, cfg), "lda", cfg)
+    data = model.to_dict()
+    del data["loso_classes"], data["loso_confusion"]  # fichier d'avant l'estimation par geste
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert gesture_estimates(LinearModel.load(path)) == {}

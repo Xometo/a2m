@@ -67,6 +67,10 @@ class Config:
     classifier: str = "lda"  # "lda" ou "svm" (SVM linéaire)
     svm_c: float = 1.0  # régularisation du SVM linéaire
     models_dir: Path = Path("models")  # relatif au dossier courant
+    # Estimation par geste (tableau de bord) : rappel LOSO au-dessus duquel un
+    # geste est jugé fiable, en dessous duquel il est jugé fragile.
+    gesture_reliable: float = 0.9
+    gesture_fragile: float = 0.75
     export_dir: Path = Path("export")  # fichiers C pour l'ESP32 (relatif au dossier courant)
 
     # Prédiction en direct
