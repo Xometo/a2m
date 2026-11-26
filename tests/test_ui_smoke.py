@@ -1060,3 +1060,66 @@ def test_info_tips_explain_notions(window: MainWindow) -> None:
         "<p><b>a &lt; b</b></p><p style='margin-top:6px'>x &amp; y</p>"
         "<p style='margin-top:6px'>z</p>"
     )
+
+
+# --------------------------------------------------------------------------
+# Recherche du hub MuscleBIT (Paramètres)
+# --------------------------------------------------------------------------
+
+
+def _search(page: SettingsPage, devices: list[tuple[str, str]] | Exception) -> None:
+    """Lance la recherche avec un résultat imposé et attend sa fin."""
+
+    def fake(_plux_dir: Path) -> list[tuple[str, str]]:
+        if isinstance(devices, Exception):
+            raise devices
+        return devices
+
+    page.search_devices = fake
+    assert page.start_search()
+    _pump_until(lambda: not page.is_searching and page._search_btn.isEnabled(), timeout=5.0)
+
+
+def test_search_saves_new_address(settings_page: SettingsPage, tmp_path: Path) -> None:
+    import json
+
+    page = settings_page
+    page.set_value("vote_size", 7)  # modification en cours, non enregistrée
+    _search(page, [("BTH98:D3:11:FE:39:8F", "MuscleBIT")])
+    saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))["settings"]
+    assert saved["muscle_bit_address"] == "BTH98:D3:11:FE:39:8F"
+    assert "vote_size" not in saved  # les autres modifications restent à enregistrer
+    assert page.is_dirty and page.edited.vote_size == 7
+    assert page._editors["muscle_bit_address"].text() == "BTH98:D3:11:FE:39:8F"
+    assert page._running.muscle_bit_address == "BTH98:D3:11:FE:39:8F"  # sans redémarrer
+    assert not page.needs_restart
+    assert "Nouvelle adresse enregistrée" in page._search_status.text()
+
+    _search(page, [("BTH98:D3:11:FE:39:8F", "MuscleBIT")])
+    assert "déjà enregistrée" in page._search_status.text()
+
+
+def test_search_without_device_or_with_error(settings_page: SettingsPage, tmp_path: Path) -> None:
+    page = settings_page
+    _search(page, [])
+    assert "Aucun hub trouvé" in page._search_status.text()
+    assert not (tmp_path / "settings.json").exists()
+    _search(page, RuntimeError("Module PLUX introuvable"))
+    assert "Module PLUX introuvable" in page._search_status.text()
+    assert page._search_btn.text() == "Rechercher"
+
+
+def test_search_several_devices_asks(
+    settings_page: SettingsPage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = settings_page
+    devices = [("BTH00:07:80:00:00:01", "MuscleBIT"), ("BTH00:07:80:00:00:02", "MuscleBIT")]
+    asked: list[list[tuple[str, str]]] = []
+    monkeypatch.setattr(page, "choose_device", lambda d: asked.append(d) or d[1][0])
+    _search(page, devices)
+    assert asked == [devices]
+    assert page._saved.muscle_bit_address == "BTH00:07:80:00:00:02"
+    monkeypatch.setattr(page, "choose_device", lambda d: None)
+    _search(page, devices)
+    assert "annulée" in page._search_status.text()
+    assert page._saved.muscle_bit_address == "BTH00:07:80:00:00:02"

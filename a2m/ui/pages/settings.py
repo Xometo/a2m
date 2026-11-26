@@ -1,14 +1,16 @@
 """Page « Paramètres » : réglages de `Config`, enregistrés dans settings.json."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -28,11 +30,13 @@ from a2m.core.settings_store import (
     Value,
     changed_values,
     field_value,
+    is_valid_address,
     load_config,
     normalize_address,
     save_config,
     validate,
 )
+from a2m.core.sources.muscle_bit import search_devices
 from a2m.ui.formatting import fmt_float
 from a2m.ui.pages.base import Page
 from a2m.ui.theme.palette import Palette
@@ -43,6 +47,30 @@ from a2m.ui.widgets.status_pill import StatusPill
 EDITOR_WIDTH = 130
 TEXT_EDITOR_WIDTH = 210  # adresse « BTH98:D3:11:FE:39:8F » en entier
 ZERO_WIDTH_SPACE = "\u200b"  # point de coupure invisible dans les chemins
+MUSCLE_BIT_GROUP = "MuscleBIT"
+
+Device = tuple[str, str]  # (adresse, description)
+
+
+class DeviceSearchWorker(QThread):
+    """Recherche Bluetooth des appareils PLUX hors du thread principal (~10 s)."""
+
+    found = pyqtSignal(object)  # list[Device]
+    failed = pyqtSignal(str)
+
+    def __init__(self, search: Callable[[Path], list[Device]], plux_dir: Path) -> None:
+        super().__init__()
+        self._search = search
+        self._plux_dir = plux_dir
+
+    def run(self) -> None:
+        """Lance la recherche ; toute erreur passe par `failed`."""
+        try:
+            devices = self._search(self._plux_dir)
+        except Exception as exc:  # message du pilote affiché tel quel
+            self.failed.emit(str(exc))
+            return
+        self.found.emit(devices)
 
 
 class SettingsPage(Page):
@@ -69,6 +97,9 @@ class SettingsPage(Page):
         self._edit = self._saved
         self._editors: dict[str, QWidget] = {}
         self._updating = False
+        # Recherche du hub : fonction remplaçable dans les tests (pas de Bluetooth).
+        self.search_devices: Callable[[Path], list[Device]] = search_devices
+        self._search_worker: DeviceSearchWorker | None = None
 
         self._build_actions()
         self._build_body(load_warnings or [])
@@ -194,7 +225,124 @@ class SettingsPage(Page):
             editor = self._editor(spec)
             self._editors[spec.name] = editor
             self._row(card, spec.label, spec.help, editor)
+        if group == MUSCLE_BIT_GROUP:
+            self._build_search_row(card)
         return card
+
+    # ------------------------------------------------------------------
+    # Recherche du hub MuscleBIT
+    # ------------------------------------------------------------------
+
+    def _build_search_row(self, card: Card) -> None:
+        self._search_btn = QPushButton("Rechercher")
+        self._search_btn.clicked.connect(self.start_search)
+        self._row(
+            card,
+            "Rechercher le hub",
+            "Si l'adresse a changé (autre hub, autre dongle) : trouve le hub et enregistre "
+            "son adresse (environ 10 s). Hub allumé, OpenSignals fermé, acquisition arrêtée.",
+            self._search_btn,
+        )
+        self._search_status = QLabel()
+        self._search_status.setObjectName("Muted")
+        self._search_status.setWordWrap(True)
+        self._search_status.setVisible(False)
+        card.body.addWidget(self._search_status)
+
+    @property
+    def is_searching(self) -> bool:
+        """Une recherche Bluetooth est en cours."""
+        return self._search_worker is not None and self._search_worker.isRunning()
+
+    def _set_search_status(self, text: str) -> None:
+        self._search_status.setText(text)
+        self._search_status.setVisible(bool(text))
+
+    def start_search(self) -> bool:
+        """Lance la recherche du hub en arrière-plan ; False si une recherche est en cours."""
+        if self.is_searching:
+            return False
+        self._search_btn.setEnabled(False)
+        self._search_btn.setText("Recherche…")
+        self._set_search_status("Recherche des appareils Bluetooth PLUX (environ 10 s)…")
+        worker = DeviceSearchWorker(self.search_devices, Path(self._running.plux_dir))
+        worker.found.connect(self._on_devices_found)
+        worker.failed.connect(self._on_search_failed)
+        worker.finished.connect(self._on_search_finished)
+        self._search_worker = worker
+        worker.start()
+        return True
+
+    def _on_search_finished(self) -> None:
+        self._search_worker = None
+        self._search_btn.setEnabled(True)
+        self._search_btn.setText("Rechercher")
+
+    def _on_search_failed(self, message: str) -> None:
+        self._set_search_status(f"Recherche impossible : {message}")
+
+    def _on_devices_found(self, devices: list[Device]) -> None:
+        candidates = [(normalize_address(a), d) for a, d in devices]
+        candidates = [(a, d) for a, d in candidates if is_valid_address(a) and a]
+        if not candidates:
+            self._set_search_status(
+                "Aucun hub trouvé. Vérifiez qu'il est allumé (voyant), que le dongle "
+                "Bluetooth est branché, qu'OpenSignals est fermé et qu'aucune acquisition "
+                "n'est en cours, puis relancez la recherche."
+            )
+            return
+        address = candidates[0][0] if len(candidates) == 1 else self.choose_device(candidates)
+        if address is None:
+            self._set_search_status("Recherche annulée : adresse inchangée.")
+            return
+        self.apply_found_address(address)
+
+    def choose_device(self, devices: list[Device]) -> str | None:
+        """Plusieurs appareils trouvés : l'utilisateur choisit (None s'il annule)."""
+        items = [f"{a}  ·  {d}" for a, d in devices]
+        choice, ok = QInputDialog.getItem(
+            self, "Plusieurs appareils trouvés", "Appareil à utiliser :", items, 0, False
+        )
+        return devices[items.index(choice)][0] if ok and choice in items else None
+
+    def apply_found_address(self, address: str) -> bool:
+        """Enregistre l'adresse trouvée tout de suite, sans toucher aux autres modifications.
+
+        L'adresse n'est lue qu'à la connexion : elle s'applique dès la prochaine
+        acquisition, sans redémarrer l'application.
+        """
+        if address == self._saved.muscle_bit_address:
+            self._set_search_status(f"Hub trouvé : {address}, adresse déjà enregistrée.")
+            return True
+        saved = replace(self._saved, muscle_bit_address=address)
+        try:
+            save_config(saved, self._path)
+        except (OSError, ValueError) as exc:
+            self._set_search_status(
+                f"Hub trouvé ({address}) mais enregistrement impossible : {exc}"
+            )
+            return False
+        previous = self._saved.muscle_bit_address
+        self._saved = saved
+        self._edit = replace(self._edit, muscle_bit_address=address)
+        self._running.muscle_bit_address = address  # lue à la prochaine connexion
+        self._updating = True
+        try:
+            self._set_editor(self._editors["muscle_bit_address"], address)
+        finally:
+            self._updating = False
+        self._update_state()
+        before = f" (ancienne : {previous})" if previous else ""
+        self._set_search_status(
+            f"Nouvelle adresse enregistrée : {address}{before}. "
+            "Utilisée dès la prochaine connexion."
+        )
+        return True
+
+    def shutdown(self) -> None:
+        """Attend la fin d'une recherche en cours (avant fermeture)."""
+        if self._search_worker is not None:
+            self._search_worker.wait()
 
     def _readonly(self, card: Card, label: str, value: str, help_text: str = "") -> None:
         text = QLabel(value)

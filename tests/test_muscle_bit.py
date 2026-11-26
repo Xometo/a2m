@@ -287,3 +287,20 @@ def test_stop_is_idempotent() -> None:
     src.stop()
     src.stop()
     assert not src.is_running
+
+
+def test_search_devices_lists_hubs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from a2m.core.sources import muscle_bit
+
+    plux = make_fake_plux([], devices=[("BTH11:22:33:44:55:66", "MuscleBIT")])
+    monkeypatch.setattr(muscle_bit, "load_plux", lambda _d: (plux, []))
+    assert muscle_bit.search_devices(tmp_path) == [("BTH11:22:33:44:55:66", "MuscleBIT")]
+
+    class Broken:
+        @staticmethod
+        def findDevices() -> list[tuple[str, str]]:  # noqa: N802
+            raise RuntimeError("Bluetooth adapter not found")
+
+    plux.BaseDev = Broken  # type: ignore[attr-defined]
+    with pytest.raises(MuscleBitError, match="Bluetooth adapter"):
+        muscle_bit.search_devices(tmp_path)

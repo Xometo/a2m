@@ -173,6 +173,21 @@ def find_devices(plux: ModuleType) -> list[tuple[str, str]]:
     return [(str(d[0]), str(d[1])) for d in plux.BaseDev.findDevices()]
 
 
+def search_devices(plux_dir: Path | None) -> list[tuple[str, str]]:
+    """Recherche Bluetooth des appareils PLUX (~10 s, bloquant) : [(adresse, description), ...].
+
+    Lève MuscleBitError si le module PLUX est introuvable. Le hub doit être
+    allumé et libre (OpenSignals fermé, pas d'acquisition en cours).
+    """
+    plux, handles = load_plux(plux_dir)
+    try:
+        return find_devices(plux)
+    except Exception as exc:  # erreur du pilote, message tel quel
+        raise MuscleBitError(f"Recherche Bluetooth impossible : {exc}") from exc
+    finally:
+        del handles  # le module est chargé : les dossiers de DLL ne servent plus
+
+
 def ports_to_mask(ports: Sequence[int]) -> int:
     """Masque de voies PLUX : port 1 → bit 0, etc."""
     mask = 0

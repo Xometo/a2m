@@ -220,6 +220,9 @@ class MainWindow(QMainWindow):
         """Arrête l'acquisition et les chargements en cours avant de fermer la fenêtre."""
         self.controller.stop()
         for page in self.pages.values():
-            if isinstance(page, DashboardPage | MappingPage | PredictionPage | ExportPage):
+            if isinstance(
+                page,
+                DashboardPage | MappingPage | PredictionPage | ExportPage | SettingsPage,
+            ):
                 page.shutdown()
         super().closeEvent(event)
