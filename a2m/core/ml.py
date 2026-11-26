@@ -315,6 +315,10 @@ class LinearModel:
     n_windows: int
     loso_accuracy: float | None = None
     loso_balanced_accuracy: float | None = None
+    # Matrice de confusion LOSO [vraie, prédite], dans l'ordre de `loso_classes`
+    # (absente des modèles antérieurs et sans validation).
+    loso_classes: list[str] | None = None
+    loso_confusion: list[list[int]] | None = None
     format_version: int = MODEL_FORMAT_VERSION
 
     # ---- prédiction -------------------------------------------------------
@@ -422,7 +426,47 @@ def train_model(
         n_windows=len(y),
         loso_accuracy=loso_result.accuracy if loso_result else None,
         loso_balanced_accuracy=loso_result.balanced_accuracy if loso_result else None,
+        loso_classes=list(loso_result.classes) if loso_result else None,
+        loso_confusion=loso_result.confusion.tolist() if loso_result else None,
     )
+
+
+@dataclass(frozen=True)
+class GestureEstimate:
+    """Précision attendue d'un geste sur une nouvelle session (validation par session)."""
+
+    gesture: str
+    recall: float  # part des fenêtres du geste bien reconnues, sessions jamais vues
+    n_windows: int  # fenêtres du geste testées
+    confused_with: str | None  # geste le plus souvent prédit à sa place
+    confused_share: float  # part des fenêtres du geste prises pour `confused_with`
+
+
+def gesture_estimates(model: LinearModel) -> dict[str, GestureEstimate]:
+    """Estimation par geste tirée de la confusion LOSO du modèle ({} si elle manque)."""
+    if not model.loso_classes or model.loso_confusion is None:
+        return {}
+    classes = list(model.loso_classes)
+    confusion = np.asarray(model.loso_confusion, dtype=np.int64)
+    if confusion.shape != (len(classes), len(classes)):
+        return {}
+    out: dict[str, GestureEstimate] = {}
+    for i, gesture in enumerate(classes):
+        row = confusion[i]
+        support = int(row.sum())
+        if support == 0:
+            continue
+        errors = row.copy()
+        errors[i] = 0
+        j = int(np.argmax(errors))
+        out[gesture] = GestureEstimate(
+            gesture,
+            float(row[i] / support),
+            support,
+            classes[j] if errors[j] > 0 else None,
+            float(errors[j] / support),
+        )
+    return out
 
 
 # --------------------------------------------------------------------------

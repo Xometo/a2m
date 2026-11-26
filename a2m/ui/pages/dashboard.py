@@ -1,5 +1,7 @@
 """Page « Tableau de bord » : état de l'acquisition et blocs de suivi."""
 
+from datetime import datetime
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
@@ -16,7 +18,14 @@ from PyQt6.QtWidgets import (
 
 from a2m.core.config import Config
 from a2m.core.coverage import Coverage, compute_coverage
-from a2m.core.ml import CLASSIFIERS, read_history
+from a2m.core.ml import (
+    CLASSIFIERS,
+    GestureEstimate,
+    LinearModel,
+    active_model_path,
+    gesture_estimates,
+    read_history,
+)
 from a2m.core.sessions import list_sessions
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
 from a2m.ui.formatting import fmt_day_time, fmt_duration, fmt_float, fmt_hz, fmt_int
@@ -28,6 +37,35 @@ from a2m.ui.widgets.card import Card, StatCard
 from a2m.ui.widgets.status_pill import StatusPill
 
 MAX_COVERAGE_SESSIONS = 5  # colonnes de sessions affichées (les plus récentes)
+ESTIMATE_HEADER = "Estimation"
+
+
+def _date(model: LinearModel) -> datetime | None:
+    try:
+        return datetime.fromisoformat(model.trained_at)
+    except ValueError:
+        return None
+
+
+def estimate_level(recall: float, cfg: Config) -> str:
+    """« ok », « warn » ou « error » selon les seuils de la configuration."""
+    if recall >= cfg.gesture_reliable:
+        return "ok"
+    return "warn" if recall >= cfg.gesture_fragile else "error"
+
+
+def estimate_tooltip(est: GestureEstimate) -> str:
+    """Explication d'une estimation, en clair."""
+    text = (
+        f"{100 * est.recall:.0f} % des fenêtres de ce geste reconnues sur des sessions que "
+        f"le modèle n'avait jamais vues ({est.n_windows} fenêtres testées)."
+    )
+    if est.confused_with is not None and est.confused_share >= 0.01:
+        text += (
+            f"\nConfusion la plus fréquente : pris pour {gesture_name(est.confused_with)} "
+            f"({100 * est.confused_share:.0f} %)."
+        )
+    return text
 
 
 def coverage_needs(cov: Coverage) -> str:
@@ -65,6 +103,8 @@ class DashboardPage(Page):
         self._cfg = config
         self._palette = palette
         self._coverage: Coverage | None = None
+        self._estimates: dict[str, GestureEstimate] = {}
+        self._estimate_model: LinearModel | None = None
 
         live_btn = QPushButton("Ouvrir le signal live")
         live_btn.clicked.connect(lambda: self.navigate_requested.emit("live"))
@@ -147,7 +187,8 @@ class DashboardPage(Page):
         footer = QHBoxLayout()
         self._coverage_note = QLabel()
         self._coverage_note.setObjectName("Muted")
-        footer.addWidget(self._coverage_note)
+        self._coverage_note.setWordWrap(True)
+        footer.addWidget(self._coverage_note, stretch=1)
         footer.addStretch()
         self._coverage_btn = QPushButton()
         self._coverage_btn.clicked.connect(self._on_coverage_action)
@@ -164,9 +205,43 @@ class DashboardPage(Page):
         """Dernière couverture calculée."""
         return self._coverage
 
+    @property
+    def estimates(self) -> dict[str, GestureEstimate]:
+        """Estimation par geste du modèle actif ({} sans modèle ou sans validation)."""
+        return self._estimates
+
+    def _load_estimates(self) -> None:
+        self._estimate_model, self._estimates = None, {}
+        path = active_model_path(self._cfg.models_dir)
+        if path is None:
+            return
+        try:
+            self._estimate_model = LinearModel.load(path)
+        except (OSError, ValueError, TypeError, KeyError):
+            return
+        self._estimates = gesture_estimates(self._estimate_model)
+
+    def _estimate_note(self, cov: Coverage) -> str:
+        """Origine de l'estimation et ce qui la rend incomplète."""
+        model = self._estimate_model
+        if model is None:
+            return "Estimation par geste : après le premier modèle enregistré."
+        if not self._estimates:
+            if model.loso_accuracy is None:
+                return "Estimation impossible : modèle entraîné sur une seule session."
+            return "Réentraînez le modèle pour estimer chaque geste."
+        known = set(model.sessions)
+        new = sum(1 for s in cov.sessions if s.session_id not in known)
+        note = f"Estimation : validation par session du modèle du {fmt_day_time(_date(model))}"
+        if new:
+            note += f", {new} session{'s' if new > 1 else ''} plus récente{'s' if new > 1 else ''}"
+            note += " pas encore prise" + ("s" if new > 1 else "") + " en compte"
+        return note + "."
+
     def refresh_coverage(self) -> None:
-        """Relit les sessions et met à jour la carte de couverture."""
+        """Relit les sessions et le modèle actif, puis met à jour la carte de couverture."""
         cfg = self._cfg
+        self._load_estimates()
         sessions = list_sessions(cfg.sessions_dir)
         cov = compute_coverage(
             sessions, cfg.gestures, cfg.min_sessions_for_training, cfg.min_session_days
@@ -190,17 +265,18 @@ class DashboardPage(Page):
         self._fill_coverage_table(cov)
         self._coverage_btn.setText("Voir les sessions" if n else "Nouvelle session")
         shown = min(n, MAX_COVERAGE_SESSIONS)
-        self._coverage_note.setText(
-            f"{shown} sessions les plus récentes sur {n}" if n > shown else ""
-        )
+        notes = [f"{shown} sessions les plus récentes sur {n}."] if n > shown else []
+        if n:
+            notes.append(self._estimate_note(cov))
+        self._coverage_note.setText(" ".join(notes))
 
     def _fill_coverage_table(self, cov: Coverage) -> None:
         table = self._coverage_table
         sessions = cov.sessions[:MAX_COVERAGE_SESSIONS]
         table.setVisible(bool(cov.sessions))
         table.setRowCount(len(cov.gestures))
-        table.setColumnCount(len(sessions) + 1)
-        headers = [fmt_day_time(s.created_at) for s in sessions] + ["Total"]
+        table.setColumnCount(len(sessions) + 2)
+        headers = [fmt_day_time(s.created_at) for s in sessions] + ["Total", ESTIMATE_HEADER]
         table.setHorizontalHeaderLabels(headers)
         table.setVerticalHeaderLabels([gesture_name(g) for g in cov.gestures])
         faint = QColor(self._palette.text_faint)
@@ -216,6 +292,7 @@ class DashboardPage(Page):
                     font.setBold(True)
                     item.setFont(font)
                 table.setItem(r, c, item)
+            table.setItem(r, len(values), self._estimate_item(gesture))
             missing = cov.sessions_with(gesture) < cov.min_sessions
             header = QTableWidgetItem(gesture_name(gesture))
             if missing:
@@ -226,6 +303,35 @@ class DashboardPage(Page):
             table.setVerticalHeaderItem(r, header)
         header_h = table.horizontalHeader().sizeHint().height()
         table.setFixedHeight(header_h + 32 * len(cov.gestures) + 2 * table.frameWidth())
+
+    def _estimate_item(self, gesture: str) -> QTableWidgetItem:
+        """Cellule « Estimation » : rappel LOSO coloré selon sa fiabilité."""
+        est = self._estimates.get(gesture)
+        item = QTableWidgetItem()
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        font = item.font()
+        font.setBold(True)
+        item.setFont(font)
+        if est is None:
+            item.setText("—")
+            item.setForeground(QColor(self._palette.text_faint))
+            model = self._estimate_model
+            if model is not None and self._estimates and gesture not in model.classes:
+                item.setToolTip("Geste absent du modèle actif : entraînez avec ses sessions.")
+            elif model is not None and self._estimates:
+                item.setToolTip("Geste jamais testé en validation par session.")
+            return item
+        level = estimate_level(est.recall, self._cfg)
+        color = {
+            "ok": self._palette.success,
+            "warn": self._palette.warning,
+            "error": self._palette.danger,
+        }[level]
+        word = {"ok": "fiable", "warn": "moyen", "error": "fragile"}[level]
+        item.setText(f"{100 * est.recall:.0f} % · {word}")
+        item.setForeground(QColor(color))
+        item.setToolTip(estimate_tooltip(est))
+        return item
 
     def _on_coverage_action(self) -> None:
         self.navigate_requested.emit(

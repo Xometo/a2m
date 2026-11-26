@@ -227,7 +227,9 @@ def _short_settings(cfg: Config) -> ProtocolSettings:
 
 @pytest.fixture
 def record_window(app: QApplication, tmp_path: Path) -> Iterator[MainWindow]:
-    win = MainWindow(Config(sessions_dir=tmp_path), apply_theme(app))
+    win = MainWindow(
+        Config(sessions_dir=tmp_path, models_dir=tmp_path / "models"), apply_theme(app)
+    )
     win.show()
     win.show_page("record")
     yield win
@@ -400,7 +402,9 @@ def test_mapping_invalid_file(app: QApplication, tmp_path: Path) -> None:
 
 @pytest.fixture
 def sessions_window(app: QApplication, tmp_path: Path) -> Iterator[MainWindow]:
-    win = MainWindow(Config(sessions_dir=tmp_path), apply_theme(app))
+    win = MainWindow(
+        Config(sessions_dir=tmp_path, models_dir=tmp_path / "models"), apply_theme(app)
+    )
     win.show()
     yield win
     win.controller.stop()
@@ -507,13 +511,57 @@ def test_dashboard_coverage(sessions_window: MainWindow, tmp_path: Path) -> None
     assert page._coverage_pill.text() == "À compléter"
     assert "encore 1 session" in page._coverage_text.text()
     table = page._coverage_table
-    assert table.columnCount() == 3  # 2 sessions + total
+    assert table.columnCount() == 4  # 2 sessions + total + estimation
     row = list(cov.gestures).index("main_fermee")
     assert table.item(row, 2).text() == "4"  # 2 répétitions × 2 sessions
     absent = list(cov.gestures).index("pointer")
     assert table.item(absent, 0).text() == "—"
     page._coverage_btn.click()
     assert sessions_window.current_page_key() == "sessions"
+    assert table.item(row, 3).text() == "—"  # pas encore de modèle
+    assert "premier modèle" in page._coverage_note.text()
+
+
+def test_dashboard_gesture_estimates(app: QApplication, tmp_path: Path) -> None:
+    """La colonne « Estimation » reprend le rappel LOSO de chaque geste du modèle actif."""
+    from dataclasses import replace
+
+    from a2m.core.ml import load_sessions, loso, save_model, train_model
+    from a2m.ui.acquisition_controller import AcquisitionController
+    from a2m.ui.pages.dashboard import DashboardPage
+    from tests.test_ml import write_session
+
+    cfg = replace(Config(), sessions_dir=tmp_path / "sessions", models_dir=tmp_path / "models")
+    paths = [write_session(cfg.sessions_dir, f"2026112{i}_100000", seed=i) for i in range(3)]
+    sessions = load_sessions(paths, cfg)
+    model = train_model(sessions, "lda", cfg, loso(sessions, "lda", cfg))
+    # Confusion choisie : « pince » souvent prise pour « pointer ».
+    classes = model.classes
+    confusion = np.diag([50] * len(classes))
+    i, j = classes.index("pince"), classes.index("pointer")
+    confusion[i, i], confusion[i, j] = 30, 20
+    confusion[j, j], confusion[j, i] = 41, 9
+    model = replace(model, loso_classes=classes, loso_confusion=confusion.tolist())
+    save_model(model, cfg.models_dir)
+
+    page = DashboardPage(cfg, AcquisitionController(cfg), PALETTE)
+    page.refresh_coverage()
+    gestures = list(page.coverage.gestures)
+    table = page._coverage_table
+    col = table.columnCount() - 1
+    assert table.horizontalHeaderItem(col).text() == "Estimation"
+    cell = table.item(gestures.index("pince"), col)
+    assert cell.text() == "60 % · fragile"
+    assert "Pointer" in cell.toolTip() and "40 %" in cell.toolTip()
+    assert cell.foreground().color().name().lower() == PALETTE.danger.lower()
+    assert table.item(gestures.index("pointer"), col).text() == "82 % · moyen"
+    assert table.item(gestures.index("main_fermee"), col).text() == "100 % · fiable"
+    assert "validation par session" in page._coverage_note.text()
+
+    # Session plus récente que le modèle : signalée dans la note.
+    write_session(cfg.sessions_dir, "20261130_100000", seed=9)
+    page.refresh_coverage()
+    assert "1 session plus récente pas encore prise en compte" in page._coverage_note.text()
 
 
 # ----------------------------------------------------------------------
