@@ -11,7 +11,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QCoreApplication, QObject, Qt, pyqtSignal  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QProgressBar  # noqa: E402
 
 from a2m.core.config import Config  # noqa: E402
 from a2m.core.dataset import read_session  # noqa: E402
@@ -27,6 +27,14 @@ from a2m.ui.pages.settings import SettingsPage  # noqa: E402
 from a2m.ui.theme.manager import apply_theme  # noqa: E402
 from a2m.ui.theme.palette import PALETTE  # noqa: E402
 from a2m.ui.widgets.hand_view import HandView  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def simulated_default_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests sans matériel : la source proposée par défaut est la source simulée."""
+    from a2m.ui.widgets import source_picker
+
+    monkeypatch.setattr(source_picker, "DEFAULT_SOURCE", source_picker.SOURCE_SIMULATED)
 
 
 @pytest.fixture(scope="module")
@@ -611,7 +619,7 @@ def test_training_page_end_to_end(app: QApplication, tmp_path: Path) -> None:
     assert len(page.selected_sessions()) == 3  # source « test » : cochées par défaut
     assert not page._save_btn.isEnabled()
 
-    page.set_selected({"20261120_100000"})
+    page.set_selected(set())
     assert not page._train_btn.isEnabled() and not page.start_training()
     page.set_selected({"20261120_100000", "20261121_100000", "20261122_100000"})
     assert page._train_btn.isEnabled()
@@ -624,6 +632,25 @@ def test_training_page_end_to_end(app: QApplication, tmp_path: Path) -> None:
     assert page.accuracy_card.value_text().endswith("%")
     assert page._confusion_table.rowCount() == 5 and page._folds_table.rowCount() == 3
     assert page._save_btn.isEnabled() and page._train_btn.isEnabled()
+    # Fenêtre d'entraînement : ouverte au lancement, poids des 3 plis, puis démonstration.
+    dialog = page.training_dialog
+    anim = dialog.animation
+    assert dialog.isVisible()
+    assert anim.folds_seen == 3
+    assert anim.n_windows == 12 and anim.is_playing and dialog.current_step == 3
+    _pump(0.5)
+    anim.grab()  # dessin pendant la démonstration
+    assert anim.correct >= 10
+    anim.stop()
+    anim.grab()  # dessin des poids seuls
+    dialog._check_demo_end()
+    assert dialog.current_step == 4 and dialog._close_btn.text() == "Fermer"
+    dialog.close()
+    assert page._show_btn.isEnabled()
+    page._show_btn.click()  # rouvre et rejoue
+    assert dialog.isVisible() and anim.is_playing
+    dialog.close()
+    assert not anim.is_animating
 
     saved: list[Path] = []
     page.model_saved.connect(saved.append)
@@ -671,3 +698,189 @@ class AcquisitionControllerStub(QObject):
     stopped = pyqtSignal()
     connected = pyqtSignal()
     stats_updated = pyqtSignal(object)
+    block_ready = pyqtSignal(object)
+    failed = pyqtSignal(str)
+    is_running = False
+
+
+# --------------------------------------------------------------------------
+# Prédiction
+# --------------------------------------------------------------------------
+
+
+def _prediction_setup(tmp_path: Path, with_model: bool = True):  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from a2m.core.ml import load_sessions, save_model, train_model
+    from a2m.ui.acquisition_controller import AcquisitionController
+    from a2m.ui.pages.prediction import PredictionPage
+    from tests.test_ml import write_session
+
+    cfg = replace(
+        Config(),
+        sessions_dir=tmp_path / "sessions",
+        models_dir=tmp_path / "models",
+        mapping_path=tmp_path / "mapping.json",
+        finger_travel_s=0.3,
+    )
+    paths = [write_session(cfg.sessions_dir, f"s{i}", seed=i) for i in range(2)]
+    if with_model:
+        model = train_model(load_sessions(paths, cfg), "lda", cfg)
+        save_model(model, cfg.models_dir)
+    controller = AcquisitionController(cfg)
+    page = PredictionPage(cfg, controller, PALETTE)
+    page.show()
+    return cfg, controller, page, paths
+
+
+def test_prediction_page_replay(app: QApplication, tmp_path: Path) -> None:
+    """Rejeu accéléré d'une session : décisions, geste affiché, main qui suit le geste."""
+    from a2m.core.sources.csv_replay import CsvReplaySource
+
+    cfg, controller, page, paths = _prediction_setup(tmp_path)
+    assert page.model is not None and page._start_btn.isEnabled()
+    page.reload_model()  # relecture : pas de lignes de votes en double
+    _pump(0.05)
+    visible_bars = [w for w in page.findChildren(QProgressBar) if w.isVisible()]
+    assert len(visible_bars) == len(page.model.classes)
+
+    controller.start(CsvReplaySource(paths[0], replay_speed=4.0, loop=True), "Rejeu CSV")
+    # Boutons à jour dès le signal `started` (avant même le lancement du thread).
+    assert page._stop_btn.isEnabled() and not page._start_btn.isEnabled()
+    _pump(0.1)
+    assert page.predictor is not None
+    _pump_until(lambda: len(page.history) > 40, timeout=5.0)
+    assert page.current_gesture in page.model.classes
+    assert page._gesture_label.text() not in ("", "—")
+    labels = {p.smoothed for p in page.history}
+    assert len(labels) >= 2  # plusieurs gestes reconnus au fil du rejeu
+    _pump_until(lambda: page.pose != HandPose.uniform(0.0), timeout=3.0)
+    controller.stop()
+    _pump(0.1)
+    assert page.predictor is None and page._start_btn.isEnabled()
+    page.shutdown()
+    page.close()
+
+
+def test_prediction_page_incompatible_source(app: QApplication, tmp_path: Path) -> None:
+    from a2m.core.sources.simulated import SimulatedSource
+
+    _cfg, controller, page, _ = _prediction_setup(tmp_path)
+    controller.start(SimulatedSource(fs=1000, n_channels=2, seed=0), "Simulée")
+    _pump(0.2)
+    assert page.predictor is None
+    assert page._stop_btn.isEnabled()  # source incompatible : on peut quand même l'arrêter
+    assert page._state_pill.text() == "Source incompatible"
+    assert "voies" in page._gesture_sub.text()
+    controller.stop()
+    _pump(0.1)
+    page.shutdown()
+    page.close()
+
+
+def test_prediction_page_without_model(app: QApplication, tmp_path: Path) -> None:
+    _cfg, _controller, page, _ = _prediction_setup(tmp_path, with_model=False)
+    assert page.model is None and page._vote_rows == {}
+    assert all(not w.isVisible() for w in page.findChildren(QProgressBar))
+    assert not page._start_btn.isEnabled()
+    assert page._training_btn.isVisible()
+    page.shutdown()
+    page.close()
+
+
+def test_training_single_simulated_session(app: QApplication, tmp_path: Path) -> None:
+    """Sans session MuscleBIT : une session simulée suffit pour essayer toute la chaîne."""
+    import json
+    from dataclasses import replace
+
+    from a2m.core.ml import read_history
+    from a2m.ui.pages.training import TrainingPage
+    from tests.test_ml import write_session
+
+    sessions_dir = tmp_path / "sessions"
+    csv = write_session(sessions_dir, "20261124_091137", seed=0)
+    meta_path = csv.with_suffix(".json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["source"] = "Simulée"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    cfg = replace(Config(), sessions_dir=sessions_dir, models_dir=tmp_path / "models")
+
+    page = TrainingPage(cfg, PALETTE)
+    page.show()
+    _pump(0.05)
+    assert len(page.selected_sessions()) == 1  # pas de vraie session : la simulée est cochée
+    assert page._coverage_pill.text() == "Essai"
+    assert "simulées" in page._sessions_text.text()
+    assert page.start_training()
+    page.wait_for_training()
+    _pump_until(lambda: not page.is_training and page.outcome is not None, timeout=5.0)
+    assert page.outcome is not None and page.outcome.loso is None
+    assert page.accuracy_card.value_text() == "—"
+    assert page.save_model() is not None
+    history = read_history(cfg.models_dir)
+    assert len(history) == 1 and history[0].loso_accuracy is None
+    page.close()
+
+
+def test_prediction_page_buttons(app: QApplication, tmp_path: Path) -> None:
+    """Démarrer depuis la page, puis Arrêter : le bouton Arrêter est actif et arrête."""
+    _cfg, controller, page, _ = _prediction_setup(tmp_path)
+    page._start_btn.click()  # source simulée par défaut, 4 voies à 1 kHz
+    assert page._stop_btn.isEnabled() and not page._start_btn.isEnabled()
+    assert not page._picker.isEnabled()
+    _pump_until(lambda: page.predictor is not None and len(page.history) > 0, timeout=3.0)
+    page._stop_btn.click()
+    _pump_until(lambda: not controller.is_running, timeout=3.0)
+    _pump(0.05)
+    assert not page._stop_btn.isEnabled() and page._start_btn.isEnabled()
+    assert page._picker.isEnabled()
+    page.shutdown()
+    page.close()
+
+
+def test_musclebit_is_default_source(app: QApplication) -> None:
+    """Hors tests, la source proposée à l'ouverture est le MuscleBIT."""
+    from a2m.ui.widgets import source_picker
+
+    source_picker.DEFAULT_SOURCE = source_picker.SOURCE_MUSCLE_BIT  # rétabli par monkeypatch
+    picker = source_picker.SourcePicker(Config())
+    assert picker.label() == "MuscleBIT"
+
+
+def test_custom_gesture_from_mapping_to_record(app: QApplication, tmp_path: Path) -> None:
+    """Geste créé dans Mapping doigts → enregistré → proposé dans le protocole."""
+    from dataclasses import replace
+
+    from a2m.core.mapping import load_mapping
+
+    cfg = replace(Config(), mapping_path=tmp_path / "mapping.json")
+    mapping = MappingPage(cfg, PALETTE)
+    assert not mapping._delete_btn.isEnabled()  # repos : geste intégré, non supprimable
+    label = mapping.add_gesture("Pouce levé")
+    assert label == "pouce_levé" and mapping.current_gesture == label
+    assert mapping._table.rowCount() == 6 and mapping._delete_btn.isEnabled()
+    with pytest.raises(ValueError, match="existe déjà"):
+        mapping.add_gesture("pouce LEVÉ")
+    # Création enregistrée tout de suite, sans emporter les autres modifications.
+    assert label in load_mapping(cfg.mapping_path).labels and not mapping.is_dirty
+    pose = HandPose((0.0, 1.0, 1.0, 1.0, 1.0))
+    mapping.set_current_pose(pose)
+    assert mapping.is_dirty and mapping.save()
+    assert load_mapping(cfg.mapping_path).pose_for(label) == pose
+
+    record = RecordPage(cfg, AcquisitionControllerStub(), PALETTE)  # type: ignore[arg-type]
+    assert label in record._gesture_checks
+    assert record._gesture_checks[label].text() == "Pouce levé"
+    assert label in record.settings_from_form().gestures
+
+    mapping.select_gesture("pince")
+    mapping.set_current_pose(HandPose.uniform(0.5))  # modification non enregistrée
+    mapping.select_gesture(label)
+    assert mapping.remove_current()  # sans bouton Enregistrer
+    assert label not in mapping.labels and label not in load_mapping(cfg.mapping_path).labels
+    assert mapping.is_dirty  # la modification de « pince » reste à enregistrer
+    assert load_mapping(cfg.mapping_path).pose_for("pince") != HandPose.uniform(0.5)
+    record.refresh_gestures()
+    assert label not in record._gesture_checks
+    reloaded = MappingPage(cfg, PALETTE)
+    assert label not in reloaded.labels

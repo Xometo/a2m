@@ -33,6 +33,7 @@ from a2m.ui.widgets.accuracy_plot import AccuracyPlot
 from a2m.ui.widgets.card import Card, StatCard
 from a2m.ui.widgets.segmented import Segmented
 from a2m.ui.widgets.status_pill import StatusPill
+from a2m.ui.widgets.training_dialog import TrainingDialog
 
 SIMULATED_SOURCES = ("Simulée",)  # décochées par défaut : signal sans rapport avec le geste
 ROW_HEIGHT = 32
@@ -109,6 +110,12 @@ class TrainingPage(Page):
             config.classifier if config.classifier in CLASSIFIERS else "lda",
         )
         self.actions.addWidget(self._classifier)
+        self._show_btn = QPushButton("Le modèle en action")
+        self._show_btn.setToolTip("Rejouer l'animation du dernier entraînement")
+        self._show_btn.setEnabled(False)
+        self._show_btn.clicked.connect(self.show_model_in_action)
+        self.actions.addWidget(self._show_btn)
+        self._dialog: TrainingDialog | None = None
         self._train_btn = QPushButton("Entraîner")
         self._train_btn.setObjectName("Primary")
         self._train_btn.clicked.connect(self.start_training)
@@ -230,13 +237,16 @@ class TrainingPage(Page):
         """Relit la liste des sessions ; garde les choix des sessions déjà affichées."""
         previous = {s.session_id: checked for s, checked in self._checked_states()}
         self._sessions = list_sessions(self._cfg.sessions_dir)
+        # Sans vraie session, les sessions simulées sont cochées : de quoi essayer la chaîne.
+        has_real = any(s.source not in SIMULATED_SOURCES for s in self._sessions)
         table = self._sessions_table
         table.blockSignals(True)
         table.setRowCount(len(self._sessions))
         for r, s in enumerate(self._sessions):
             first = _item(fmt_date(s.created_at) if s.created_at else s.session_id, center=False)
             first.setFlags(first.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            default = s.source not in SIMULATED_SOURCES and not s.metadata_error
+            simulated = s.source in SIMULATED_SOURCES
+            default = not s.metadata_error and (not simulated or not has_real)
             checked = previous.get(s.session_id, default)
             first.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
             if s.source in SIMULATED_SOURCES:
@@ -288,9 +298,15 @@ class TrainingPage(Page):
         if not self._sessions:
             self._coverage_pill.set_state("Aucune session", "neutral")
             text = "Aucune session enregistrée : commencez par la page Enregistrement."
-        elif n < 2:
-            self._coverage_pill.set_state("Sélection insuffisante", "error")
-            text = "Cochez au moins 2 sessions : chacune sert à tour de rôle de test."
+        elif n == 0:
+            self._coverage_pill.set_state("Aucune session cochée", "error")
+            text = "Cochez au moins une session."
+        elif n == 1:
+            self._coverage_pill.set_state("Essai", "warn")
+            text = (
+                "1 session cochée : le modèle sera entraîné sans validation (pas de précision "
+                "LOSO). Il en faut au moins 2 pour mesurer la précision."
+            )
         elif cov.ready:
             self._coverage_pill.set_state("Objectif atteint", "ok")
             text = f"{n} sessions sur {days} jours cochées."
@@ -301,8 +317,13 @@ class TrainingPage(Page):
                 f"sera moins fiable (objectif : {cov.min_sessions} sessions sur "
                 f"{cov.min_days} jours, chaque geste dans chacune)."
             )
+        if any(s.source in SIMULATED_SOURCES for s in selected):
+            text += (
+                " Sessions simulées incluses : leur signal ne dépend pas du geste, le modèle "
+                "servira seulement à essayer la chaîne."
+            )
         self._sessions_text.setText(text)
-        self._train_btn.setEnabled(n >= 2 and not self.is_training)
+        self._train_btn.setEnabled(n >= 1 and not self.is_training)
 
     # ------------------------------------------------------------------
     # Entraînement
@@ -321,7 +342,7 @@ class TrainingPage(Page):
     def start_training(self) -> bool:
         """Lance l'entraînement sur les sessions cochées ; False s'il ne peut pas démarrer."""
         selected = self.selected_sessions()
-        if self.is_training or len(selected) < 2:
+        if self.is_training or not selected:
             return False
         worker = TrainingWorker(
             [s.csv_path for s in selected], self._classifier.current(), self._cfg
@@ -331,13 +352,17 @@ class TrainingPage(Page):
         worker.failed.connect(self._on_failed)
         worker.finished.connect(self._on_worker_finished)
         self._worker = worker
+        dialog = self.training_dialog
+        dialog.attach(worker, self._classifier.current(), len(selected))
+        dialog.show()
+        dialog.raise_()
         self._set_busy(True)
         self._progress_text.setText("Préparation…")
         worker.start()
         return True
 
     def _set_busy(self, busy: bool) -> None:
-        self._train_btn.setEnabled(not busy and len(self.selected_sessions()) >= 2)
+        self._train_btn.setEnabled(not busy and bool(self.selected_sessions()))
         self._classifier.setEnabled(not busy)
         self._sessions_table.setEnabled(not busy)
         self._save_btn.setEnabled(not busy and self._can_save())
@@ -355,9 +380,10 @@ class TrainingPage(Page):
         self._saved_model_id = None
         self._progress_text.setText(
             f"Terminé : {CLASSIFIERS[outcome.model.classifier]} sur "
-            f"{len(outcome.sessions)} sessions."
+            f"{len(outcome.sessions)} session{'s' if len(outcome.sessions) > 1 else ''}."
         )
         self._show_outcome(outcome)
+        self._show_btn.setEnabled(True)
 
     def _on_failed(self, message: str) -> None:
         self._progress_text.setText(f"Échec : {message}")
@@ -367,6 +393,22 @@ class TrainingPage(Page):
             self._worker = None
             self._set_busy(False)
             self._update_selection_state()
+
+    @property
+    def training_dialog(self) -> TrainingDialog:
+        """Fenêtre d'entraînement (créée à la première utilisation)."""
+        if self._dialog is None:
+            self._dialog = TrainingDialog(self._palette, self)
+        return self._dialog
+
+    def show_model_in_action(self) -> None:
+        """Rouvre la fenêtre et rejoue la démonstration du dernier entraînement."""
+        if self._outcome is None or self.is_training:
+            return
+        dialog = self.training_dialog
+        dialog.show_outcome(self._outcome)
+        dialog.show()
+        dialog.raise_()
 
     def wait_for_training(self, timeout_ms: int = 60000) -> None:
         """Attend la fin de l'entraînement en cours (tests, fermeture)."""
@@ -387,7 +429,11 @@ class TrainingPage(Page):
 
     def _fill_stats(self, result: LosoResult | None) -> None:
         if result is None:
-            self.accuracy_card.set_value("—", "Lancez un entraînement")
+            trained = self._outcome is not None
+            self.accuracy_card.set_value(
+                "—",
+                "Une seule session : pas de validation" if trained else "Lancez un entraînement",
+            )
             self.balanced_card.set_value("—", "Moyenne des rappels par geste")
             self.worst_card.set_value("—", "")
             self.windows_card.set_value("—", "")
@@ -424,6 +470,8 @@ class TrainingPage(Page):
         ]
         if not folds:
             notes = ["Chaque session est testée avec un modèle entraîné sur les autres."]
+            if self._outcome is not None:
+                notes = ["Avec une seule session, aucune n'est disponible pour le test."]
         self._folds_note.setText(" ".join(notes))
 
     def _fill_confusion(self, result: LosoResult | None) -> None:
@@ -510,6 +558,8 @@ class TrainingPage(Page):
         """Couleurs de la courbe et de la matrice de confusion."""
         self._palette = palette
         self._history_plot.apply_palette(palette)
+        if self._dialog is not None:
+            self._dialog.apply_palette(palette)
         if self._outcome is not None:
             self._fill_confusion(self._outcome.loso)
 

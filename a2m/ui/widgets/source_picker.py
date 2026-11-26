@@ -21,6 +21,7 @@ from a2m.core.sources.simulated import SimulatedSource
 SOURCE_SIMULATED = "Simulée"
 SOURCE_CSV = "Rejeu CSV"
 SOURCE_MUSCLE_BIT = "MuscleBIT"
+DEFAULT_SOURCE = SOURCE_MUSCLE_BIT  # matériel disponible : source choisie à l'ouverture
 
 
 class SourcePicker(QWidget):
@@ -43,7 +44,8 @@ class SourcePicker(QWidget):
         layout.addWidget(label)
 
         self.combo = QComboBox()
-        self.combo.addItems([SOURCE_SIMULATED, SOURCE_CSV, SOURCE_MUSCLE_BIT])
+        self.combo.addItems([SOURCE_MUSCLE_BIT, SOURCE_SIMULATED, SOURCE_CSV])
+        self.combo.setCurrentText(DEFAULT_SOURCE)
         self.combo.currentTextChanged.connect(self._on_source_changed)
         layout.addWidget(self.combo)
 

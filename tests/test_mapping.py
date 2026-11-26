@@ -116,3 +116,25 @@ def test_reset_and_copy_are_independent() -> None:
     assert m != c
     c.reset("pince")
     assert m == c
+
+
+def test_make_label() -> None:
+    from a2m.core.mapping import make_label
+
+    assert make_label("Pouce levé") == "pouce_levé"
+    assert make_label("  Rock'n roll !! ") == "rock_n_roll"
+    assert make_label("V de la victoire") == "v_de_la_victoire"
+    with pytest.raises(ValueError):
+        make_label(" -- ")
+
+
+def test_gesture_list_adds_custom_gestures() -> None:
+    from a2m.core.mapping import gesture_list
+
+    mapping = GestureMapping()
+    mapping.set_pose("pouce_levé", HandPose((0.0, 1.0, 1.0, 1.0, 1.0)))
+    builtin = ["main_ouverte", "main_fermee", "pince", "pointer"]
+    assert gesture_list(builtin, mapping) == [*builtin, "pouce_levé"]
+    mapping.remove("pouce_levé")
+    mapping.remove("inconnu")  # sans effet
+    assert gesture_list(builtin, mapping) == builtin

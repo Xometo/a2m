@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +68,23 @@ class HandPose:
         return HandPose(tuple(values))
 
 
+def step_pose(current: HandPose, target: HandPose, max_delta: float) -> HandPose:
+    """Avance chaque doigt vers la cible d'au plus `max_delta` (vitesse limitée des moteurs).
+
+    `max_delta` = durée écoulée / durée d'une course complète (0 → 1) ;
+    une valeur ≥ 1 rejoint la cible d'un coup.
+    """
+    if max_delta < 0:
+        raise ValueError("max_delta doit être positif")
+    values = []
+    for c, t in zip(current.flexion, target.flexion, strict=True):
+        if abs(t - c) <= max_delta:
+            values.append(t)  # cible atteinte : valeur exacte, sans erreur d'arrondi
+        else:
+            values.append(c + max_delta if t > c else c - max_delta)
+    return HandPose(tuple(values))
+
+
 def default_poses() -> dict[str, HandPose]:
     """Poses par défaut des gestes du projet."""
     return {
@@ -104,6 +123,10 @@ class GestureMapping:
         """Définit la pose d'un geste."""
         _check_label(label)
         self._poses[label] = pose
+
+    def remove(self, label: str) -> None:
+        """Retire un geste du mapping (sans effet s'il n'y est pas)."""
+        self._poses.pop(label, None)
 
     def reset(self, label: str) -> None:
         """Rétablit la pose par défaut d'un geste."""
@@ -152,6 +175,31 @@ class GestureMapping:
             except ValueError as exc:
                 raise ValueError(f"{label} : {exc}") from exc
         return cls(poses)
+
+
+def make_label(name: str) -> str:
+    """Étiquette CSV d'un nom de geste : minuscules, mots reliés par « _ ».
+
+    Les accents sont gardés (« Pouce levé » → « pouce_levé ») : le libellé
+    affiché se déduit de l'étiquette. Lève ValueError si le nom est vide.
+    """
+    text = unicodedata.normalize("NFC", name).strip().lower()
+    label = re.sub(r"[^\w]+", "_", text).strip("_")
+    if not label:
+        raise ValueError("Nom de geste vide.")
+    return label
+
+
+def gesture_list(
+    builtin: Sequence[str], mapping: GestureMapping, rest_label: str = "repos"
+) -> list[str]:
+    """Gestes à proposer : ceux de la configuration, puis ceux créés dans le mapping.
+
+    Le repos n'en fait pas partie (il vient des pauses du protocole).
+    """
+    out = [g for g in dict.fromkeys(builtin) if g != rest_label]
+    out += [g for g in mapping.labels if g not in out and g != rest_label]
+    return out
 
 
 def _check_label(label: str) -> None:

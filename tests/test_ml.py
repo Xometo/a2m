@@ -263,3 +263,19 @@ def test_model_rejects_unknown_version(three_sessions: list[Path], cfg: Config) 
     data["format_version"] = 99
     with pytest.raises(ValueError):
         LinearModel.from_dict(data)
+
+
+def test_loso_reports_fold_weights(tmp_path: Path, cfg: Config) -> None:
+    """Chaque pli transmet ses poids, alignés sur toutes les classes."""
+    a = write_session(tmp_path, "a", seed=0, gestures=("main_ouverte", "main_fermee"))
+    b = write_session(tmp_path, "b", seed=1, gestures=("main_ouverte", "pince"))
+    c = write_session(tmp_path, "c", seed=2, gestures=("main_ouverte", "pince"))
+    seen: list[tuple[int, tuple[int, int], list[str]]] = []
+    result = loso(
+        load_sessions([a, b, c], cfg),
+        "lda",
+        cfg,
+        on_fold=lambda i, coef, classes: seen.append((i, coef.shape, classes)),
+    )
+    assert [s[0] for s in seen] == [0, 1, 2]
+    assert all(s[1] == (len(result.classes), 16) and s[2] == result.classes for s in seen)

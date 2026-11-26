@@ -42,7 +42,25 @@ PROCEDURAL_CAMERA = {"distance": 25.0, "elevation": 14.0, "azimuth": -64.0}
 PROCEDURAL_CENTER = (0.0, 0.0, 8.0)
 MESH_ELEVATION = 14.0
 MESH_AZIMUTH = -64.0
-MESH_DISTANCE_FACTOR = 1.1  # distance caméra / plus grande dimension du modèle
+MESH_DISTANCE_FACTOR = (
+    1.1  # distance caméra / plus grande dimension, vue au moins aussi haute que large
+)
+
+
+def fit_distance(base_distance: float, fov_deg: float, width: int, height: int) -> float:
+    """Distance de caméra pour que la main tienne entière dans la vue.
+
+    pyqtgraph applique l'angle de vue `fov` à la largeur : dans une vue plus
+    large que haute, l'angle vertical est plus étroit et la main, plus haute
+    que large, dépasserait. `base_distance` est la distance qui convient à une
+    vue carrée ; elle est allongée selon l'angle le plus étroit.
+    """
+    if width <= 0 or height <= 0:
+        return base_distance
+    half_h = math.radians(fov_deg) / 2
+    half_v = math.atan(math.tan(half_h) * height / width)
+    return base_distance * math.tan(half_h) / math.tan(min(half_h, half_v))
+
 
 # Éclairage : lumière principale venant de la caméra, appoint latéral, liseré.
 # (Le shader « shaded » de pyqtgraph éclaire les faces tournées à l'opposé de
@@ -157,6 +175,7 @@ class HandView(QWidget):
         self._rig: HandRig | None = None
         self._normals: list = []
         self._fallback_reason = "chargement en cours"
+        self._fitted = 0.0  # dernière distance de caméra ajustée automatiquement
         self._loaded = False
         self._items: list = []
         if gl is None:
@@ -279,21 +298,53 @@ class HandView(QWidget):
                     joint.setTransform(_point_transform(pts[i], spec.radius))
         self._view.update()
 
+    def _base_distance(self) -> float:
+        if self._rig is not None:
+            return MESH_DISTANCE_FACTOR * self._mesh_size
+        return float(PROCEDURAL_CAMERA["distance"])
+
+    def fitted_distance(self) -> float:
+        """Distance de caméra qui montre toute la main dans la taille actuelle de la vue."""
+        if self._view is None:
+            return 0.0
+        return fit_distance(
+            self._base_distance(),
+            float(self._view.opts["fov"]),
+            self._view.width(),
+            self._view.height(),
+        )
+
     def reset_camera(self) -> None:
-        """Remet la caméra dans sa position initiale."""
+        """Remet la caméra dans sa position initiale, main entière visible."""
         if self._view is None or not self._loaded:
             return
+        self._fitted = self.fitted_distance()
         if self._rig is not None:
             self._view.setCameraPosition(
-                distance=MESH_DISTANCE_FACTOR * self._mesh_size,
-                elevation=MESH_ELEVATION,
-                azimuth=MESH_AZIMUTH,
+                distance=self._fitted, elevation=MESH_ELEVATION, azimuth=MESH_AZIMUTH
             )
             self._view.opts["center"] = QVector3D(*self._mesh_center)
         else:
-            self._view.setCameraPosition(**PROCEDURAL_CAMERA)
+            self._view.setCameraPosition(
+                distance=self._fitted,
+                elevation=PROCEDURAL_CAMERA["elevation"],
+                azimuth=PROCEDURAL_CAMERA["azimuth"],
+            )
             self._view.opts["center"] = QVector3D(*PROCEDURAL_CENTER)
         self._view.update()
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        """Réajuste le recul de la caméra à la nouvelle forme de la vue.
+
+        Seulement si l'utilisateur n'a pas zoomé lui-même (la rotation est gardée).
+        """
+        super().resizeEvent(event)
+        if self._view is None or not self._loaded:
+            return
+        if abs(self._view.opts["distance"] - self._fitted) < 1e-6 * max(1.0, self._fitted):
+            self._fitted = self.fitted_distance()
+            self._view.opts["distance"] = self._fitted
+            self._view.update()
 
     def apply_palette(self, palette: Palette) -> None:
         """Recolore la main et le fond."""

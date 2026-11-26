@@ -23,6 +23,7 @@ from a2m.ui.pages.dashboard import DashboardPage
 from a2m.ui.pages.live import LivePage
 from a2m.ui.pages.mapping import MappingPage
 from a2m.ui.pages.placeholder import PlaceholderPage
+from a2m.ui.pages.prediction import PredictionPage
 from a2m.ui.pages.record import RecordPage
 from a2m.ui.pages.sessions import SessionsPage
 from a2m.ui.pages.settings import SettingsPage
@@ -45,10 +46,6 @@ NAV_ITEMS: list[NavItem] = [
 
 # Pages pas encore implémentées : (description, étape de la feuille de route)
 _PLACEHOLDERS: dict[str, tuple[str, str]] = {
-    "prediction": (
-        "Prédiction en direct avec lissage par vote majoritaire et main virtuelle 3D.",
-        "7",
-    ),
     "export": ("Génération du fichier .h du modèle et test de parité Python / C.", "9"),
 }
 
@@ -101,6 +98,9 @@ class MainWindow(QMainWindow):
         sessions.new_session_requested.connect(lambda: self.show_page("record"))
         self._add_page("sessions", sessions)
         self._add_page("training", TrainingPage(config, palette))
+        prediction = PredictionPage(config, self.controller, palette)
+        prediction.navigate_requested.connect(self.show_page)
+        self._add_page("prediction", prediction)
         self._add_page("mapping", MappingPage(config, palette))
         settings = SettingsPage(config, palette, settings_path, settings_warnings)
         settings.restart_requested.connect(self.restart_application)
@@ -219,7 +219,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # type: ignore[override]
         """Arrête l'acquisition et les chargements en cours avant de fermer la fenêtre."""
         self.controller.stop()
-        mapping = self.pages.get("mapping")
-        if isinstance(mapping, MappingPage):
-            mapping.shutdown()
+        for page in self.pages.values():
+            if isinstance(page, MappingPage | PredictionPage):
+                page.shutdown()
         super().closeEvent(event)

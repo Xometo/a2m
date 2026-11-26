@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 
 from a2m.core.config import Config
 from a2m.core.dataset import SessionWriter, new_session_id
+from a2m.core.mapping import GestureMapping, gesture_list, load_mapping
 from a2m.core.protocol import (
     Cue,
     Phase,
@@ -95,6 +96,11 @@ class RecordPage(Page):
         self._update_form_summary()
         self._show_idle()
 
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        """Relit les gestes à chaque affichage (gestes créés dans Mapping doigts)."""
+        super().showEvent(event)
+        self.refresh_gestures()
+
     # ------------------------------------------------------------------
     # Construction
     # ------------------------------------------------------------------
@@ -142,13 +148,10 @@ class RecordPage(Page):
     def _build_protocol_card(self) -> Card:
         card = Card("Protocole")
         self._gesture_checks: dict[str, QCheckBox] = {}
-        for label in self._cfg.gestures:
-            check = QCheckBox(gesture_name(label))
-            check.setChecked(True)
-            check.setCursor(Qt.CursorShape.PointingHandCursor)
-            check.toggled.connect(self._update_form_summary)
-            card.body.addWidget(check)
-            self._gesture_checks[label] = check
+        self._gesture_box = QVBoxLayout()
+        self._gesture_box.setSpacing(6)
+        card.body.addLayout(self._gesture_box)
+        self.refresh_gestures()
 
         form = QGridLayout()
         form.setHorizontalSpacing(12)
@@ -314,6 +317,37 @@ class RecordPage(Page):
     # ------------------------------------------------------------------
     # Paramètres
     # ------------------------------------------------------------------
+
+    def refresh_gestures(self) -> None:
+        """Gestes proposés : ceux de la configuration et ceux créés dans Mapping doigts.
+
+        Les cases déjà affichées gardent leur état ; un nouveau geste est coché.
+        Sans effet pendant une séance.
+        """
+        if self.is_recording:
+            return
+        try:
+            mapping = load_mapping(self._cfg.mapping_path)
+        except (OSError, ValueError):
+            mapping = GestureMapping({})
+        labels = gesture_list(self._cfg.gestures, mapping, self._cfg.rest_label)
+        if labels == list(self._gesture_checks):
+            return
+        states = {label: c.isChecked() for label, c in self._gesture_checks.items()}
+        for check in self._gesture_checks.values():
+            self._gesture_box.removeWidget(check)
+            check.hide()
+            check.deleteLater()
+        self._gesture_checks = {}
+        for label in labels:
+            check = QCheckBox(gesture_name(label))
+            check.setChecked(states.get(label, True))
+            check.setCursor(Qt.CursorShape.PointingHandCursor)
+            check.toggled.connect(self._update_form_summary)
+            self._gesture_box.addWidget(check)
+            self._gesture_checks[label] = check
+        if hasattr(self, "_reps_spin"):
+            self._update_form_summary()
 
     def settings_from_form(self) -> ProtocolSettings:
         """Paramètres de séance saisis ; lève ValueError s'ils sont invalides."""

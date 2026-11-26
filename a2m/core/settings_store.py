@@ -80,6 +80,11 @@ FIELDS: tuple[FieldSpec, ...] = (
               "Écart minimal pour compter un passage par zéro (ignore le bruit de fond)."),
     FieldSpec("svm_c", "Entraînement", "Régularisation du SVM (C)", "float", 0.01, 100, 0.1,
               2, "", "Plus petit = frontière plus souple, moins de sur-apprentissage."),
+    # Prédiction
+    FieldSpec("vote_size", "Prédiction", "Lissage (vote majoritaire)", "int", 1, 21, 1, 0,
+              "prédictions", "Plus de votes = moins d'erreurs isolées, mais plus de retard."),
+    FieldSpec("finger_travel_s", "Prédiction", "Course complète d'un doigt", "float", 0, 2,
+              0.05, 2, "s", "Vitesse des doigts de la main virtuelle ; 0 = instantané."),
     # MuscleBIT
     FieldSpec("muscle_bit_address", "MuscleBIT", "Adresse du hub", "address",
               help="Ex. BTH98:D3:11:FE:39:8F (OpenSignals ou recherche). Vide : recherche "

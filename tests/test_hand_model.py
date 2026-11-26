@@ -1,5 +1,7 @@
 """Tests de la cinématique de la main virtuelle (sans OpenGL)."""
 
+import math
+
 import numpy as np
 import pytest
 
@@ -49,3 +51,16 @@ def test_hand_points_follow_pose() -> None:
 def test_flexion_out_of_range() -> None:
     with pytest.raises(ValueError):
         finger_points(HAND_SPEC[1], 1.5)
+
+
+def test_camera_fit_distance() -> None:
+    """La caméra recule quand la vue est plus large que haute (angle vertical plus étroit)."""
+    from a2m.ui.widgets.hand_view import fit_distance
+
+    assert fit_distance(10.0, 60.0, 400, 400) == pytest.approx(10.0)
+    assert fit_distance(10.0, 60.0, 400, 800) == pytest.approx(10.0)  # vue haute : inchangé
+    wide = fit_distance(10.0, 60.0, 800, 400)
+    assert wide == pytest.approx(
+        10.0 * math.tan(math.radians(30)) / (math.tan(math.radians(30)) / 2)
+    )
+    assert fit_distance(10.0, 60.0, 0, 400) == 10.0  # vue pas encore dimensionnée

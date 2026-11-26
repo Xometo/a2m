@@ -113,6 +113,25 @@ QLabel#StatValue {
     font-weight: 600;
 }
 
+QLabel#GestureHero {
+    font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 30pt;
+    font-weight: 600;
+}
+
+QLabel#StepTodo {
+    color: $text_faint;
+}
+
+QLabel#StepActive {
+    color: $accent;
+    font-weight: 600;
+}
+
+QLabel#StepDone {
+    color: $success;
+}
+
 QLabel#StatValueSmall {
     font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
     font-size: 14pt;
