@@ -158,7 +158,6 @@ QLabel#InfoTip {
     font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
     font-size: 7.5pt;
     font-weight: 700;
-    font-style: italic;
 }
 
 QLabel#InfoTip:hover {
