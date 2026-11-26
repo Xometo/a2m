@@ -30,6 +30,7 @@ include = ["a2m*"]
 [tool.setuptools.package-data]
 "a2m.ui" = ["assets/*.png", "assets/*.ico"]
 "a2m.ui.theme" = ["*.qss"]
+"a2m.core" = ["c/*.c", "c/*.h"]  # bibliothèque C exportée vers l'ESP32
 
 [tool.ruff]
 target-version = "py311"

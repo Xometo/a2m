@@ -884,3 +884,69 @@ def test_custom_gesture_from_mapping_to_record(app: QApplication, tmp_path: Path
     assert label not in record._gesture_checks
     reloaded = MappingPage(cfg, PALETTE)
     assert label not in reloaded.labels
+
+
+# --------------------------------------------------------------------------
+# Export C
+# --------------------------------------------------------------------------
+
+
+def _export_setup(tmp_path: Path, with_model: bool = True):  # type: ignore[no-untyped-def]
+    from dataclasses import replace
+
+    from a2m.core.ml import load_sessions, save_model, train_model
+    from a2m.ui.pages.export import ExportPage
+    from tests.test_ml import write_session
+
+    cfg = replace(
+        Config(),
+        sessions_dir=tmp_path / "sessions",
+        models_dir=tmp_path / "models",
+        export_dir=tmp_path / "export",
+    )
+    paths = [write_session(cfg.sessions_dir, f"s{i}", seed=i) for i in range(2)]
+    if with_model:
+        save_model(train_model(load_sessions(paths, cfg), "lda", cfg), cfg.models_dir)
+    page = ExportPage(cfg, PALETTE)
+    page.show()
+    return cfg, page
+
+
+def test_export_page_without_model(app: QApplication, tmp_path: Path) -> None:
+    _cfg, page = _export_setup(tmp_path, with_model=False)
+    assert page.model is None
+    assert not page._export_btn.isEnabled() and not page._parity_btn.isEnabled()
+    assert page.export() == []
+    assert page._preview.toPlainText() == ""
+
+
+def test_export_page_writes_files(app: QApplication, tmp_path: Path) -> None:
+    cfg, page = _export_setup(tmp_path)
+    assert page.model is not None and page._export_btn.isEnabled()
+    assert "#define A2M_N_CLASSES" in page._preview.toPlainText()
+    written = page.export()
+    assert sorted(p.name for p in written) == ["a2m_emg.c", "a2m_emg.h", "a2m_model.h"]
+    assert all(p.parent == cfg.export_dir for p in written)
+    assert "3 fichiers" in page._export_text.text()
+    page.reload_model()
+    assert "Dernier export" in page._export_text.text()
+
+
+def test_export_page_parity(app: QApplication, tmp_path: Path) -> None:
+    from a2m.core.export_c import find_c_compiler
+
+    if find_c_compiler() is None:
+        pytest.skip("aucun compilateur C trouvé")
+    _cfg, page = _export_setup(tmp_path)
+    assert page._parity_btn.isEnabled()
+    assert page.check_parity()
+    assert not page._parity_btn.isEnabled()
+    _pump_until(lambda: not page.is_checking and page._parity_btn.isEnabled(), timeout=60.0)
+    for precision in ("float", "double"):
+        assert page._pills[precision].text() in ("Identique", "Conforme"), page._details[
+            precision
+        ].text()
+        assert "fenêtres de même classe" in page._details[precision].text()
+    page.reload_model()  # même modèle : les résultats restent affichés
+    assert page._pills["double"].text() == "Identique"
+    page.shutdown()

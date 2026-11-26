@@ -67,6 +67,7 @@ class Config:
     classifier: str = "lda"  # "lda" ou "svm" (SVM linéaire)
     svm_c: float = 1.0  # régularisation du SVM linéaire
     models_dir: Path = Path("models")  # relatif au dossier courant
+    export_dir: Path = Path("export")  # fichiers C pour l'ESP32 (relatif au dossier courant)
 
     # Prédiction en direct
     vote_size: int = 5  # prédictions dans le vote majoritaire (5 × 50 ms = 250 ms)

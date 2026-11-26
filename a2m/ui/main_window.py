@@ -20,6 +20,7 @@ from a2m.ui.branding import APP_DISPLAY_NAME, APP_USER_MODEL_ID, app_icon, ico_p
 from a2m.ui.formatting import fmt_float, fmt_hz, fmt_int
 from a2m.ui.pages.base import Page
 from a2m.ui.pages.dashboard import DashboardPage
+from a2m.ui.pages.export import ExportPage
 from a2m.ui.pages.live import LivePage
 from a2m.ui.pages.mapping import MappingPage
 from a2m.ui.pages.placeholder import PlaceholderPage
@@ -45,9 +46,7 @@ NAV_ITEMS: list[NavItem] = [
 ]
 
 # Pages pas encore implémentées : (description, étape de la feuille de route)
-_PLACEHOLDERS: dict[str, tuple[str, str]] = {
-    "export": ("Génération du fichier .h du modèle et test de parité Python / C.", "9"),
-}
+_PLACEHOLDERS: dict[str, tuple[str, str]] = {}
 
 
 class MainWindow(QMainWindow):
@@ -102,6 +101,7 @@ class MainWindow(QMainWindow):
         prediction.navigate_requested.connect(self.show_page)
         self._add_page("prediction", prediction)
         self._add_page("mapping", MappingPage(config, palette))
+        self._add_page("export", ExportPage(config, palette))
         settings = SettingsPage(config, palette, settings_path, settings_warnings)
         settings.restart_requested.connect(self.restart_application)
         self._add_page("settings", settings)
@@ -220,6 +220,6 @@ class MainWindow(QMainWindow):
         """Arrête l'acquisition et les chargements en cours avant de fermer la fenêtre."""
         self.controller.stop()
         for page in self.pages.values():
-            if isinstance(page, MappingPage | PredictionPage):
+            if isinstance(page, MappingPage | PredictionPage | ExportPage):
                 page.shutdown()
         super().closeEvent(event)
