@@ -22,11 +22,13 @@ from PyQt6.QtWidgets import (
 from a2m.core.config import Config
 from a2m.core.dsp import StreamingFilter, magnitude_spectrum, smooth_spectrum_db
 from a2m.core.ring_buffer import RingBuffer
+from a2m.ui import glossary
 from a2m.ui.acquisition_controller import AcquisitionController, AcquisitionStats, SourceInfo
 from a2m.ui.formatting import fmt_duration, fmt_float, fmt_hz, fmt_int
 from a2m.ui.pages.base import Page
 from a2m.ui.theme.palette import Palette
 from a2m.ui.widgets.card import Card
+from a2m.ui.widgets.info_tip import InfoTip, with_info
 from a2m.ui.widgets.segmented import Segmented
 from a2m.ui.widgets.source_picker import SourcePicker
 
@@ -176,6 +178,7 @@ class LivePage(Page):
 
     def _build_spectrum_card(self) -> Card:
         card = Card("Spectre")
+        card.add_info(*glossary.spectrum())
         channel_label = QLabel("Voie")
         channel_label.setObjectName("Muted")
         card.header.addWidget(channel_label)
@@ -230,16 +233,21 @@ class LivePage(Page):
         cfg = self._cfg
         lines = [
             (
+                glossary.bandpass(cfg),
                 "Passe-bande",
                 f"{fmt_float(cfg.bandpass_low, 0)}–{fmt_float(cfg.bandpass_high, 0)} Hz"
                 f" · ordre {cfg.bandpass_order}",
             ),
-            ("Notch secteur", f"{fmt_float(cfg.notch_freq, 0)} Hz · Q {fmt_float(cfg.notch_q, 0)}"),
+            (
+                glossary.notch(cfg),
+                "Notch secteur",
+                f"{fmt_float(cfg.notch_freq, 0)} Hz · Q {fmt_float(cfg.notch_q, 0)}",
+            ),
         ]
-        for title, detail in lines:
+        for info, title, detail in lines:
             block = QVBoxLayout()
             block.setSpacing(0)
-            block.addWidget(QLabel(title))
+            block.addWidget(with_info(QLabel(title), InfoTip(*info)))
             mono = QLabel(detail)
             mono.setObjectName("Mono")
             mono.setWordWrap(True)
@@ -253,7 +261,7 @@ class LivePage(Page):
         self._spectrum_check = QCheckBox("Afficher le spectre (FFT)")
         self._spectrum_check.setCursor(Qt.CursorShape.PointingHandCursor)
         self._spectrum_check.toggled.connect(self.set_spectrum_visible)
-        card.body.addWidget(self._spectrum_check)
+        card.body.addWidget(with_info(self._spectrum_check, InfoTip(*glossary.spectrum())))
         self._update_filter_state()
         return card
 

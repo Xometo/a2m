@@ -1028,3 +1028,35 @@ def test_export_page_parity(app: QApplication, tmp_path: Path) -> None:
     page.reload_model()  # même modèle : les résultats restent affichés
     assert page._pills["double"].text() == "Identique"
     page.shutdown()
+
+
+# --------------------------------------------------------------------------
+# « i » explicatifs
+# --------------------------------------------------------------------------
+
+
+def test_info_tips_explain_notions(window: MainWindow) -> None:
+    """Signal live et Entraînement expliquent leurs notions techniques au survol."""
+    from a2m.ui.widgets.info_tip import InfoTip, tip_html
+
+    def titles(key: str) -> set[str]:
+        return {tip.title for tip in window.pages[key].findChildren(InfoTip)}
+
+    live = titles("live")
+    assert {"Filtre passe-bande", "Notch secteur (coupe-bande)", "Spectre (FFT)"} <= live
+    training = titles("training")
+    assert {
+        "Précision LOSO (validation par session)",
+        "Précision équilibrée",
+        "Classifieur : LDA ou SVM linéaire",
+    } <= training
+    tips = window.pages["live"].findChildren(InfoTip)
+    bandpass = next(t for t in tips if t.title == "Filtre passe-bande")
+    assert "20 et 450 Hz" in bandpass.toolTip()  # valeurs tirées de la configuration
+    page = window.pages["training"]
+    assert "LDA" in page._classifier._buttons["lda"].toolTip()
+    assert "marge" in page._classifier._buttons["svm"].toolTip()
+    assert tip_html("a < b", "x & y\n\nz") == (
+        "<p><b>a &lt; b</b></p><p style='margin-top:6px'>x &amp; y</p>"
+        "<p style='margin-top:6px'>z</p>"
+    )

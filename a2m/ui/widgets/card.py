@@ -2,6 +2,8 @@
 
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from a2m.ui.widgets.info_tip import InfoTip
+
 
 class Card(QFrame):
     """Conteneur avec titre optionnel ; le contenu s'ajoute dans `body`."""
@@ -32,6 +34,12 @@ class Card(QFrame):
         self.body.setSpacing(10)
         outer.addLayout(self.body)
 
+    def add_info(self, title: str, text: str) -> InfoTip:
+        """Ajoute un « i » explicatif juste après le titre."""
+        tip = InfoTip(title, text)
+        self.header.insertWidget(1, tip)
+        return tip
+
 
 class StatCard(Card):
     """Carte d'indicateur : libellé, valeur en grand, ligne secondaire."""
@@ -40,15 +48,25 @@ class StatCard(Card):
         super().__init__(parent=parent)
         self._label = QLabel(label)
         self._label.setObjectName("StatLabel")
+        self._label_row = QHBoxLayout()
+        self._label_row.setSpacing(6)
+        self._label_row.addWidget(self._label)
+        self._label_row.addStretch()
         self._value = QLabel(value)
         self._value.setObjectName("StatValue")
         self._sub = QLabel(sub)
         self._sub.setObjectName("StatSub")
         self._sub.setWordWrap(True)
         self.body.setSpacing(6)
-        self.body.addWidget(self._label)
+        self.body.addLayout(self._label_row)
         self.body.addWidget(self._value)
         self.body.addWidget(self._sub)
+
+    def add_info(self, title: str, text: str) -> InfoTip:  # type: ignore[override]
+        """Ajoute un « i » explicatif juste après le libellé."""
+        tip = InfoTip(title, text)
+        self._label_row.insertWidget(1, tip)
+        return tip
 
     def set_value(self, value: str, sub: str | None = None) -> None:
         """Met à jour la valeur (et la ligne secondaire si fournie)."""
