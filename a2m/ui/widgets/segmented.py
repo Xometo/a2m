@@ -60,6 +60,10 @@ class Segmented(QFrame):
             self._buttons[key] = btn
             layout.addWidget(btn)
 
+    def set_tooltip(self, key: str, text: str) -> None:
+        """Info-bulle d'un bouton."""
+        self._buttons[key].setToolTip(text)
+
     def current(self) -> str:
         """Clé actuellement sélectionnée."""
         for key, btn in self._buttons.items():

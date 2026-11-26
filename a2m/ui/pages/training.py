@@ -24,6 +24,7 @@ from a2m.core.config import Config
 from a2m.core.coverage import compute_coverage
 from a2m.core.ml import CLASSIFIERS, LosoResult, read_history, save_model
 from a2m.core.sessions import SessionSummary, list_sessions
+from a2m.ui import glossary
 from a2m.ui.formatting import fmt_date, fmt_duration, fmt_int
 from a2m.ui.gestures import gesture_name
 from a2m.ui.pages.base import Page
@@ -31,6 +32,7 @@ from a2m.ui.theme.palette import Palette
 from a2m.ui.training_worker import TrainingOutcome, TrainingWorker
 from a2m.ui.widgets.accuracy_plot import AccuracyPlot
 from a2m.ui.widgets.card import Card, StatCard
+from a2m.ui.widgets.info_tip import InfoTip, tip_html
 from a2m.ui.widgets.segmented import Segmented
 from a2m.ui.widgets.status_pill import StatusPill
 from a2m.ui.widgets.training_dialog import TrainingDialog
@@ -109,7 +111,10 @@ class TrainingPage(Page):
             list(CLASSIFIERS.items()),
             config.classifier if config.classifier in CLASSIFIERS else "lda",
         )
+        self._classifier.set_tooltip("lda", tip_html(*glossary.lda()))
+        self._classifier.set_tooltip("svm", tip_html(*glossary.linear_svm(config)))
         self.actions.addWidget(self._classifier)
+        self.actions.addWidget(InfoTip(*glossary.classifiers(config)))
         self._show_btn = QPushButton("Le modèle en action")
         self._show_btn.setToolTip("Rejouer l'animation du dernier entraînement")
         self._show_btn.setEnabled(False)
@@ -177,6 +182,8 @@ class TrainingPage(Page):
         row.setSpacing(16)
         self.accuracy_card = StatCard("Précision LOSO")
         self.balanced_card = StatCard("Précision équilibrée")
+        self.accuracy_card.add_info(*glossary.loso())
+        self.balanced_card.add_info(*glossary.balanced_accuracy())
         self.worst_card = StatCard("Session la plus faible")
         self.windows_card = StatCard("Fenêtres testées")
         for card in (self.accuracy_card, self.balanced_card, self.worst_card, self.windows_card):

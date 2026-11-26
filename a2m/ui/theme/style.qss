@@ -150,6 +150,21 @@ QLabel#Mono {
     font-size: 9pt;
 }
 
+/* « i » explicatif : l'explication s'affiche au survol. */
+QLabel#InfoTip {
+    color: $text_faint;
+    border: 1px solid $border_strong;
+    border-radius: 8px;
+    font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 7.5pt;
+    font-weight: 700;
+}
+
+QLabel#InfoTip:hover {
+    color: $accent;
+    border-color: $accent;
+}
+
 /* Précision attendue par geste (tableau de bord). */
 QLabel#GestureRowName {
     font-size: 10.5pt;
