@@ -150,6 +150,12 @@ QLabel#Mono {
     font-size: 9pt;
 }
 
+/* Aperçu de code (page Export C). */
+QPlainTextEdit#Code {
+    font-family: "Cascadia Mono", "Consolas", "DejaVu Sans Mono", monospace;
+    font-size: 9pt;
+}
+
 QLabel#Placeholder {
     color: $text_faint;
 }
