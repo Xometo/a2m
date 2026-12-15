@@ -40,3 +40,7 @@ data/tests_materiel/
 
 # Binaires PLUX (plux.pyd + DLL FT4222), propriétaires
 vendor/plux/
+
+# Notes de travail locales (hors dépôt public)
+CLAUDE.md
+roadmap.md
